@@ -5,6 +5,7 @@
 
 import React, { Component, useState } from 'react';
 import { AppProvider, useApp, EXCHANGE_RATES, isSamePhone } from './context/AppContext';
+import { NotificationProvider } from './context/NotificationContext';
 import { UpdateProvider } from './context/UpdateContext';
 import { RemoteImagesProvider } from './context/RemoteImagesContext';
 import { useTranslation, maskAccountNumber } from './utils/translations';
@@ -3175,15 +3176,17 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
-        <UpdateProvider>
-          <RemoteImagesProvider>
-            <ImageDownloadGuard />
-            <MobileFrame>
-              <OfflineBanner />
-              <AppContent />
-            </MobileFrame>
-          </RemoteImagesProvider>
-        </UpdateProvider>
+        <NotificationProvider>
+          <UpdateProvider>
+            <RemoteImagesProvider>
+              <ImageDownloadGuard />
+              <MobileFrame>
+                <OfflineBanner />
+                <AppContent />
+              </MobileFrame>
+            </RemoteImagesProvider>
+          </UpdateProvider>
+        </NotificationProvider>
       </AppProvider>
     </ErrorBoundary>
   );

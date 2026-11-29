@@ -25,6 +25,7 @@ import {
   startNativeUpdateDownload,
 } from '../utils/appUpdater';
 import { UpdateModal, UpdateModalPhase } from '../components/UpdateModal';
+import { sendUniqueAppNotification } from '../utils/notifications';
 
 export interface ManualCheckFeedback {
   tone: 'neutral' | 'success' | 'error';
@@ -77,6 +78,16 @@ export const UpdateProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setProgress(null);
         setErrorMessage(null);
         setIsModalOpen(true);
+        if (!manual) {
+          void sendUniqueAppNotification(
+            `update:v${result.update.newVersion}:${result.update.newVersionCode}`,
+            {
+              title: 'New Version Available',
+              body: `GOM v${result.update.newVersion} is ready to install.`,
+              tag: `update-${result.update.newVersionCode}`,
+            }
+          );
+        }
         if (manual) {
           clearUpdateSnooze();
           setManualFeedback(null);

@@ -9,6 +9,7 @@ import { Transaction } from '../types';
 import { useTranslation, formatUserPhoneId, formatPhoneNumbersInText, maskAccountNumber } from '../utils/translations';
 import { getUserUniqueCode } from '../utils/security';
 import { useAppUpdater } from '../context/UpdateContext';
+import { useNotifications } from '../context/NotificationContext';
 import { useRemoteImages } from '../context/RemoteImagesContext';
 import { BankLogoBadge, RemoteIcon } from './RemoteImage';
 import { motion, AnimatePresence } from 'motion/react';
@@ -47,7 +48,8 @@ import {
   Image as ImageIcon,
   Edit3,
   Plus,
-  Download
+  Download,
+  Bell
 } from 'lucide-react';
 
 interface MyTabProps {
@@ -265,6 +267,16 @@ export const MyTab: React.FC<MyTabProps> = ({
   const { t } = useTranslation(language);
   const cvt = getCustomVerifyT(language);
   const { currentVersion, isChecking: isCheckingUpdate, manualFeedback, checkManually } = useAppUpdater();
+  const {
+    permissionState: notifPermission,
+    isGranted: notifGranted,
+    isEnabled: notifEnabled,
+    isNativeAndroid: isNotifNativeAndroid,
+    toggleNotifications,
+    openSettings: openNotifSettings,
+    sendTestNotification,
+  } = useNotifications();
+  const [notifFeedback, setNotifFeedback] = useState<{ tone: 'success' | 'neutral'; message: string } | null>(null);
   const { getImageEntry: getRemoteImageEntry } = useRemoteImages();
   const [failedAccountBannerUrl, setFailedAccountBannerUrl] = useState<string | null>(null);
 
@@ -1618,6 +1630,109 @@ export const MyTab: React.FC<MyTabProps> = ({
               <ChevronRight size={14} className="text-slate-300 group-hover:text-slate-500 transition-colors" />
             </button>
           )}
+
+          {/* Push Notifications - ALL USERS */}
+          <div className="space-y-1.5">
+            <div className="w-full min-h-[56px] bg-white text-slate-700 border border-slate-200/60 transition-all p-3.5 rounded-2xl flex items-center justify-between gap-2 text-left shadow-2xs">
+              <button
+                type="button"
+                onClick={async () => {
+                  setNotifFeedback(null);
+                  await toggleNotifications();
+                }}
+                className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <div
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
+                    notifEnabled && notifGranted
+                      ? 'bg-emerald-50 text-emerald-600 border-emerald-200/60'
+                      : 'bg-[#1C2B2D]/10 text-[#1C2B2D] border-[#1C2B2D]/10'
+                  }`}
+                >
+                  <Bell size={14} />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-black block text-slate-700">
+                    Push Notifications
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-400 block truncate">
+                    {notifEnabled && notifGranted
+                      ? 'Enabled for account & app alerts'
+                      : notifPermission === 'denied'
+                        ? 'Blocked in device settings'
+                        : notifPermission === 'unsupported'
+                          ? 'Available in Android app'
+                          : notifEnabled
+                            ? 'Tap to allow notifications'
+                            : 'Off'}
+                  </span>
+                </div>
+              </button>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {(currentUser.role === 'admin' || isSamePhone(currentUser.phoneNumber, '0926193920')) && notifEnabled && notifGranted && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const sent = await sendTestNotification();
+                      setNotifFeedback(
+                        sent
+                          ? { tone: 'success', message: 'Test notification sent.' }
+                          : { tone: 'neutral', message: 'Allow notifications in settings to receive alerts.' }
+                      );
+                      window.setTimeout(() => setNotifFeedback(null), 3500);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 active:scale-95 text-[10px] font-black text-slate-700 transition-all cursor-pointer"
+                  >
+                    Test
+                  </button>
+                )}
+
+                {notifPermission === 'denied' && isNotifNativeAndroid ? (
+                  <button
+                    type="button"
+                    onClick={() => void openNotifSettings()}
+                    className="px-2.5 py-1 rounded-lg bg-[#1C2B2D] hover:bg-[#162224] active:scale-95 text-[10px] font-black text-white transition-all cursor-pointer"
+                  >
+                    Settings
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={notifEnabled && notifGranted}
+                    aria-label="Toggle push notifications"
+                    onClick={async () => {
+                      setNotifFeedback(null);
+                      await toggleNotifications();
+                    }}
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer flex items-center ${
+                      notifEnabled && notifGranted
+                        ? 'bg-emerald-500 justify-end'
+                        : 'bg-slate-200 justify-start'
+                    }`}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow-xs block" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(currentUser.role === 'admin' || isSamePhone(currentUser.phoneNumber, '0926193920')) && notifFeedback && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`px-3.5 py-2 rounded-xl text-[11px] font-bold border flex items-center gap-2 ${
+                  notifFeedback.tone === 'success'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
+                    : 'bg-slate-100 text-slate-600 border-slate-200/80'
+                }`}
+              >
+                <CheckCircle2 size={13} className="shrink-0 text-emerald-600" />
+                <span>{notifFeedback.message}</span>
+              </div>
+            )}
+          </div>
 
           {/* Check for Updates - ALL USERS */}
           <div className="space-y-1.5">
