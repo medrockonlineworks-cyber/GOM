@@ -6,6 +6,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
+import { Bell } from 'lucide-react';
 import { isSamePhone, useApp } from './AppContext';
 import { getUserRequiredOrderCount } from '../utils/materialModes';
 import { maskAccountNumber } from '../utils/translations';
@@ -14,7 +15,6 @@ import {
   NotificationPermissionState,
   cancelScheduledAppNotification,
   getNotificationPermissionStatus,
-  hasAutoPromptedNotifications,
   hasNotifiedEvent,
   isAndroidNativeNotificationsAvailable,
   isNotificationsUserEnabled,
@@ -53,9 +53,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [permissionState, setPermissionState] = useState<NotificationPermissionState>('prompt');
   const [isGranted, setIsGranted] = useState(false);
   const [isEnabled, setIsEnabled] = useState<boolean>(() => isNotificationsUserEnabled());
+  const [showPermissionPrompt, setShowPermissionPrompt] = useState(false);
   const isNativeAndroid = isAndroidNativeNotificationsAvailable();
 
   const pendingActivationNoticeRef = useRef(false);
+  const isPromptingRef = useRef(false);
+  const reaskTimerRef = useRef<number | null>(null);
 
   const sendActivationNotification = useCallback(async (): Promise<boolean> => {
     return sendAppNotification({
@@ -66,20 +69,86 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     });
   }, []);
 
+  const clearReaskTimer = useCallback(() => {
+    if (reaskTimerRef.current !== null) {
+      window.clearTimeout(reaskTimerRef.current);
+      reaskTimerRef.current = null;
+    }
+  }, []);
+
+  const promptUntilAllowed = useCallback(async () => {
+    if (isPromptingRef.current) return;
+    isPromptingRef.current = true;
+    try {
+      const status = await getNotificationPermissionStatus();
+      setPermissionState(status.state);
+      setIsGranted(status.granted);
+
+      if (status.granted) {
+        setShowPermissionPrompt(false);
+        clearReaskTimer();
+        return;
+      }
+
+      if (status.state === 'unsupported') {
+        setShowPermissionPrompt(false);
+        return;
+      }
+
+      if (isNativeAndroid && status.state === 'prompt') {
+        markAutoPromptedNotifications();
+        const requested = await requestAppNotificationPermission();
+        setPermissionState(requested.state);
+        setIsGranted(requested.granted);
+        if (requested.granted) {
+          setNotificationsUserEnabled(true);
+          setIsEnabled(true);
+          setShowPermissionPrompt(false);
+          clearReaskTimer();
+          void sendActivationNotification();
+          return;
+        }
+      }
+
+      // Still not allowed: show clean minimal prompt so it keeps asking until allowed
+      setShowPermissionPrompt(true);
+    } finally {
+      isPromptingRef.current = false;
+    }
+  }, [clearReaskTimer, isNativeAndroid, sendActivationNotification]);
+
+  const scheduleReask = useCallback(() => {
+    clearReaskTimer();
+    reaskTimerRef.current = window.setTimeout(() => {
+      void promptUntilAllowed();
+    }, 15_000);
+  }, [clearReaskTimer, promptUntilAllowed]);
+
   const refreshPermission = useCallback(async () => {
     const status = await getNotificationPermissionStatus();
     setPermissionState(status.state);
     setIsGranted(status.granted);
 
-    if (status.granted && pendingActivationNoticeRef.current && isNotificationsUserEnabled()) {
-      pendingActivationNoticeRef.current = false;
-      void sendActivationNotification();
+    if (status.granted) {
+      setShowPermissionPrompt(false);
+      clearReaskTimer();
+      if (pendingActivationNoticeRef.current && isNotificationsUserEnabled()) {
+        pendingActivationNoticeRef.current = false;
+        void sendActivationNotification();
+      }
+      return;
     }
-  }, [sendActivationNotification]);
 
-  // Check initial permission & refresh when app returns from Android Settings
+    if (isNativeAndroid && status.state !== 'unsupported') {
+      void promptUntilAllowed();
+    }
+  }, [clearReaskTimer, isNativeAndroid, promptUntilAllowed, sendActivationNotification]);
+
+  // Check initial permission, ask immediately if not allowed, and re-ask whenever app returns to foreground
   useEffect(() => {
-    void refreshPermission();
+    const initTimer = window.setTimeout(() => {
+      void promptUntilAllowed();
+    }, 600);
 
     let handle: PluginListenerHandle | null = null;
     if (Capacitor.isNativePlatform()) {
@@ -102,42 +171,25 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     window.addEventListener('focus', onFocus);
 
     return () => {
+      window.clearTimeout(initTimer);
+      clearReaskTimer();
       window.removeEventListener('focus', onFocus);
       if (handle) {
         void handle.remove();
       }
     };
-  }, [refreshPermission]);
+  }, [clearReaskTimer, promptUntilAllowed, refreshPermission]);
 
-  // Fallback prompt on APK sign-in if the user signed into an existing account without seeing the register prompt
+  // Re-ask after sign-in/registration if permission is still not granted
   useEffect(() => {
-    if (!isNativeAndroid || !currentUser || hasAutoPromptedNotifications()) {
+    if (!currentUser || isGranted || permissionState === 'unsupported') {
       return;
     }
-
-    const timer = window.setTimeout(async () => {
-      const current = await getNotificationPermissionStatus();
-      if (current.granted) {
-        setPermissionState('granted');
-        setIsGranted(true);
-        markAutoPromptedNotifications();
-        return;
-      }
-      if (current.state === 'prompt') {
-        markAutoPromptedNotifications();
-        const requested = await requestAppNotificationPermission();
-        setPermissionState(requested.state);
-        setIsGranted(requested.granted);
-        if (requested.granted) {
-          setNotificationsUserEnabled(true);
-          setIsEnabled(true);
-          void sendActivationNotification();
-        }
-      }
-    }, 3000);
-
+    const timer = window.setTimeout(() => {
+      void promptUntilAllowed();
+    }, 1200);
     return () => window.clearTimeout(timer);
-  }, [isNativeAndroid, currentUser, sendActivationNotification]);
+  }, [currentUser?.id, isGranted, permissionState, promptUntilAllowed]);
 
   const enableNotificationsInternal = useCallback(async (sendConfirmation: boolean): Promise<boolean> => {
     setNotificationsUserEnabled(true);
@@ -147,6 +199,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (status.granted) {
       setPermissionState('granted');
       setIsGranted(true);
+      setShowPermissionPrompt(false);
+      clearReaskTimer();
       pendingActivationNoticeRef.current = false;
       if (sendConfirmation) {
         void sendActivationNotification();
@@ -166,6 +220,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setIsGranted(requested.granted);
 
     if (requested.granted) {
+      setShowPermissionPrompt(false);
+      clearReaskTimer();
       pendingActivationNoticeRef.current = false;
       if (sendConfirmation) {
         void sendActivationNotification();
@@ -176,27 +232,35 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (isNativeAndroid) {
       pendingActivationNoticeRef.current = sendConfirmation;
       await openAppNotificationSettings();
+    } else {
+      setShowPermissionPrompt(true);
     }
 
     return false;
-  }, [isNativeAndroid, sendActivationNotification]);
+  }, [clearReaskTimer, isNativeAndroid, sendActivationNotification]);
 
   const enableNotifications = useCallback(async (): Promise<boolean> => {
     return enableNotificationsInternal(true);
   }, [enableNotificationsInternal]);
 
-  // Called before registration so users are asked to allow push notifications up front
-  // without redirecting them away to Android Settings if they tap Deny
   const requestPermissionBeforeRegister = useCallback(async (): Promise<boolean> => {
     const status = await getNotificationPermissionStatus();
     if (status.granted) {
       setPermissionState('granted');
       setIsGranted(true);
+      setShowPermissionPrompt(false);
+      clearReaskTimer();
       return true;
+    }
+    if (status.state === 'unsupported') {
+      setPermissionState('unsupported');
+      setIsGranted(false);
+      return false;
     }
     if (status.state !== 'prompt') {
       setPermissionState(status.state);
       setIsGranted(false);
+      setShowPermissionPrompt(true);
       return false;
     }
 
@@ -207,10 +271,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (requested.granted) {
       setNotificationsUserEnabled(true);
       setIsEnabled(true);
+      setShowPermissionPrompt(false);
+      clearReaskTimer();
       void sendActivationNotification();
+      return true;
     }
-    return requested.granted;
-  }, [sendActivationNotification]);
+
+    setShowPermissionPrompt(true);
+    return false;
+  }, [clearReaskTimer, sendActivationNotification]);
 
   const toggleNotifications = useCallback(async () => {
     if (isEnabled && isGranted) {
@@ -553,6 +622,45 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }}
     >
       {children}
+
+      {showPermissionPrompt && !isGranted && permissionState !== 'unsupported' && (
+        <div
+          className="fixed inset-0 z-[90] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center px-5"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Allow Push Notifications"
+        >
+          <div className="w-full max-w-xs bg-white rounded-2xl p-5 shadow-2xl border border-slate-200/80 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#1C2B2D] text-amber-300 flex items-center justify-center mx-auto">
+              <Bell size={22} />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900 leading-snug">
+              Allow Push Notifications
+            </h3>
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPermissionPrompt(false);
+                  scheduleReask();
+                }}
+                className="flex-1 min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-[0.98] text-xs font-bold text-slate-600 transition-all cursor-pointer"
+              >
+                Not Now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void enableNotifications();
+                }}
+                className="flex-1 min-h-[44px] px-3 py-2.5 rounded-xl bg-[#1C2B2D] hover:bg-[#142022] active:scale-[0.98] text-xs font-extrabold text-white transition-all cursor-pointer"
+              >
+                Allow
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </NotificationContext.Provider>
   );
 };

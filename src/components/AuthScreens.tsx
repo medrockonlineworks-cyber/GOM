@@ -9,8 +9,9 @@ import { useNotifications } from '../context/NotificationContext';
 import { useTranslation } from '../utils/translations';
 import LanguageSelector from './LanguageSelector';
 import { motion } from 'motion/react';
-import { Phone, Lock, Eye, EyeOff, KeyRound, ShoppingBag, Landmark, ArrowLeft, Coins, Users, ShieldCheck, PlusCircle, CheckCircle2, ChevronDown, Sparkles, AlertCircle, User, Bell } from 'lucide-react';
+import { Phone, Lock, Eye, EyeOff, KeyRound, ShoppingBag, Landmark, ArrowLeft, Coins, Users, ShieldCheck, PlusCircle, CheckCircle2, ChevronDown, Sparkles, AlertCircle, User, Bell, Fingerprint } from 'lucide-react';
 import { secureStorage } from '../utils/crypto';
+import { verifyDevicePasskeyOnDevice } from '../utils/passkey';
 
 type AuthView = 'login' | 'register' | 'forgot';
 
@@ -66,7 +67,8 @@ export const AuthScreens: React.FC = () => {
   const { 
     login, 
     register, 
-    resetPassword, 
+    checkPasskeyRecoveryEligibility,
+    issueTemporaryPasswordAfterPasskey,
     language, 
     setLanguage, 
     isAdminDevice, 
@@ -83,18 +85,41 @@ export const AuthScreens: React.FC = () => {
     isNativeAndroid: isNotifNativeAndroid,
     enableNotifications,
     requestPermissionBeforeRegister,
+    notify,
   } = useNotifications();
-  const [view, setView] = useState<AuthView>(() => {
-    if (typeof window === 'undefined') return 'register';
-    const hasExistingAccountOnDevice = Boolean(
-      (savedAccounts && savedAccounts.length > 0) ||
-      localStorage.getItem('gom_device_registered_phone') ||
-      secureStorage.getItem('gom_remembered_phone') ||
-      localStorage.getItem('gom_has_logged_in') === 'true'
-    );
-    return hasExistingAccountOnDevice ? 'login' : 'register';
-  });
-  const askedOnRegisterViewRef = useRef(false);
+  const detectExistingAccountOnDevice = () => {
+    if (typeof window === 'undefined') return false;
+    if (savedAccounts && savedAccounts.length > 0) return true;
+    if (localStorage.getItem('gom_device_registered_phone')) return true;
+    if (secureStorage.getItem('gom_remembered_phone')) return true;
+    if (localStorage.getItem('gom_has_logged_in') === 'true') return true;
+    try {
+      const rawSaved =
+        localStorage.getItem('gom_saved_accounts') ||
+        window.localStorage.getItem('gom_saved_accounts_plain');
+      if (rawSaved) {
+        const parsed = JSON.parse(rawSaved);
+        if (
+          Array.isArray(parsed) &&
+          parsed.some((a: any) => a && a.phoneNumber && a.phoneNumber !== '+251910324589')
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore storage parse errors
+    }
+    const deviceId = localStorage.getItem('gom_device_id');
+    if (deviceId && Array.isArray(users) && users.some((u) => u && u.deviceId === deviceId)) {
+      return true;
+    }
+    return false;
+  };
+
+  const userManuallySwitchedViewRef = useRef(false);
+  const [view, setView] = useState<AuthView>(() =>
+    detectExistingAccountOnDevice() ? 'login' : 'register'
+  );
   
   // Remember Me state
   const [rememberMe, setRememberMe] = useState(() => {
@@ -125,6 +150,21 @@ export const AuthScreens: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<{
+    phoneNumber: string;
+    expiresInMinutes: number;
+    notificationDelivered: boolean;
+  } | null>(null);
+
+  const handleToggleRememberMe = (checked: boolean) => {
+    setRememberMe(checked);
+    secureStorage.setItem('gom_remember_me', checked ? 'true' : 'false');
+    if (!checked) {
+      secureStorage.removeItem('gom_remembered_phone');
+      secureStorage.removeItem('gom_remembered_country_code');
+      secureStorage.removeItem('gom_remembered_pass');
+    }
+  };
 
   const normalizePhone = (phone: string) => (phone || '').replace(/[^0-9]/g, '');
 
@@ -304,33 +344,76 @@ export const AuthScreens: React.FC = () => {
     return null;
   };
 
-  const resetState = (targetView?: AuthView) => {
+  const resetState = (targetView?: AuthView, options?: { keepPhone?: boolean; clearPassword?: boolean }) => {
     const remember = secureStorage.getItem('gom_remember_me') !== 'false';
-    setPhoneNumber((targetView === 'login' && remember) ? (secureStorage.getItem('gom_remembered_phone') || '') : '');
-    setLoginCountryCode((targetView === 'login' && remember) ? (secureStorage.getItem('gom_remembered_country_code') || '+251') : '+251');
+    if (!options?.keepPhone) {
+      setPhoneNumber(
+        (targetView === 'login' || targetView === 'forgot') && remember
+          ? (secureStorage.getItem('gom_remembered_phone') || '')
+          : ''
+      );
+      setLoginCountryCode(
+        targetView === 'login' && remember
+          ? (secureStorage.getItem('gom_remembered_country_code') || '+251')
+          : '+251'
+      );
+      setForgotCountryCode(
+        targetView === 'forgot' && remember
+          ? (secureStorage.getItem('gom_remembered_country_code') || '+251')
+          : '+251'
+      );
+    }
     setRegisterCountryCode('+251');
-    setForgotCountryCode('+251');
     setRegisterUsername('');
-    setPassword((targetView === 'login' && remember) ? (secureStorage.getItem('gom_remembered_pass') || '') : '');
+    setPassword(
+      options?.clearPassword
+        ? ''
+        : targetView === 'login' && remember
+          ? (secureStorage.getItem('gom_remembered_pass') || '')
+          : ''
+    );
     setConfirmPassword('');
     setError(null);
     setSuccess(null);
+    setRecoveryNotice(null);
   };
 
-  const handleSwitchView = (newView: AuthView) => {
-    resetState(newView);
+  const handleSwitchView = (newView: AuthView, options?: { keepPhone?: boolean; clearPassword?: boolean }) => {
+    userManuallySwitchedViewRef.current = true;
+    resetState(newView, options);
     setView(newView);
   };
 
-  // Prompt to allow push notifications when the user enters the Register screen on Android APK
+  // If a device-bound existing account finishes loading before the user interacts, open Login automatically
   useEffect(() => {
-    if (view !== 'register' || notifGranted || notifPermission !== 'prompt' || askedOnRegisterViewRef.current) {
+    if (
+      userManuallySwitchedViewRef.current ||
+      view !== 'register' ||
+      phoneNumber.trim() ||
+      password.trim() ||
+      registerUsername.trim()
+    ) {
+      return;
+    }
+    if (detectExistingAccountOnDevice()) {
+      try {
+        localStorage.setItem('gom_has_logged_in', 'true');
+      } catch {
+        // Ignore storage errors
+      }
+      resetState('login');
+      setView('login');
+    }
+  }, [savedAccounts, users]);
+
+  // Keep asking to allow push notifications when on the Register screen until allowed
+  useEffect(() => {
+    if (view !== 'register' || notifGranted || notifPermission === 'unsupported') {
       return;
     }
     if (!isNotifNativeAndroid) {
       return;
     }
-    askedOnRegisterViewRef.current = true;
     const timer = window.setTimeout(() => {
       void requestPermissionBeforeRegister();
     }, 400);
@@ -353,7 +436,15 @@ export const AuthScreens: React.FC = () => {
         } catch {
           // Ignore storage errors
         }
-        if (rememberMe) {
+        if (res.usedTempPassword) {
+          // Do not persist a one-time temporary password as the remembered password
+          secureStorage.setItem('gom_remember_me', rememberMe ? 'true' : 'false');
+          if (rememberMe) {
+            secureStorage.setItem('gom_remembered_phone', phoneNumber);
+            secureStorage.setItem('gom_remembered_country_code', loginCountryCode);
+          }
+          secureStorage.removeItem('gom_remembered_pass');
+        } else if (rememberMe) {
           secureStorage.setItem('gom_remember_me', 'true');
           secureStorage.setItem('gom_remembered_phone', phoneNumber);
           secureStorage.setItem('gom_remembered_country_code', loginCountryCode);
@@ -414,8 +505,8 @@ export const AuthScreens: React.FC = () => {
 
     setIsLoading(true);
     try {
-      // Ensure the user is asked to allow push notifications before completing registration
-      if (!notifGranted && notifPermission === 'prompt') {
+      // Ask to allow push notifications before completing registration if not yet allowed
+      if (!notifGranted && notifPermission !== 'unsupported') {
         await requestPermissionBeforeRegister();
       }
 
@@ -423,12 +514,22 @@ export const AuthScreens: React.FC = () => {
       const res = await register(fullPhone, password, undefined, registerUsername.trim() || undefined);
       if (res.success) {
         setSuccess(res.message);
-        // Persist newly registered credentials so if they log out and return to the login screen, they can immediately log in!
-        secureStorage.setItem('gom_remember_me', 'true');
-        secureStorage.setItem('gom_remembered_phone', phoneNumber);
-        secureStorage.setItem('gom_remembered_country_code', registerCountryCode);
-        secureStorage.setItem('gom_remembered_pass', password);
-        setRememberMe(true);
+        try {
+          localStorage.setItem('gom_has_logged_in', 'true');
+        } catch {
+          // Ignore storage errors
+        }
+        if (rememberMe) {
+          secureStorage.setItem('gom_remember_me', 'true');
+          secureStorage.setItem('gom_remembered_phone', phoneNumber);
+          secureStorage.setItem('gom_remembered_country_code', registerCountryCode);
+          secureStorage.setItem('gom_remembered_pass', password);
+        } else {
+          secureStorage.setItem('gom_remember_me', 'false');
+          secureStorage.removeItem('gom_remembered_phone');
+          secureStorage.removeItem('gom_remembered_country_code');
+          secureStorage.removeItem('gom_remembered_pass');
+        }
         // Instant success, context automatically redirects current session
       } else {
         setError(res.message);
@@ -444,31 +545,63 @@ export const AuthScreens: React.FC = () => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
+    setRecoveryNotice(null);
 
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters long.');
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
+    const trimmedPhone = phoneNumber.trim();
+    if (!trimmedPhone) {
+      setError('Please enter your registered phone number.');
       return;
     }
 
     setIsLoading(true);
     try {
-      const fullPhone = getFullPhoneNumber(forgotCountryCode, phoneNumber);
-      const res = await resetPassword(fullPhone, password);
-      if (res.success) {
-        setSuccess('Password updated successfully! Redirecting to login...');
-        setTimeout(() => {
-          handleSwitchView('login');
-        }, 2000);
-      } else {
-        setError(res.message);
+      const fullPhone = getFullPhoneNumber(forgotCountryCode, trimmedPhone);
+
+      // 1. Check whether this account exists and has Device Passkey activated beforehand inside the app
+      const eligibility = await checkPasskeyRecoveryEligibility(fullPhone);
+      if (!eligibility.eligible) {
+        setError(eligibility.message);
+        return;
       }
-    } catch (err) {
-      setError('An error occurred.');
+
+      // 2. Ask user to verify it is them using their device passkey (Fingerprint, Face ID, PIN, Pattern, Password)
+      const verifyResult = await verifyDevicePasskeyOnDevice(eligibility.credentialId);
+      if (!verifyResult.verified) {
+        setError(verifyResult.message || 'Device passkey verification failed. Please try again.');
+        return;
+      }
+
+      // 3. Ensure notification permission so the short-time password push notification can be delivered
+      if (!notifGranted && notifPermission !== 'unsupported') {
+        await enableNotifications();
+      }
+
+      // 4. Issue short-time (10 min) password and send it via push notification for that phone number
+      const issueRes = await issueTemporaryPasswordAfterPasskey(fullPhone);
+      if (!issueRes.success || !issueRes.tempPassword) {
+        setError(issueRes.message || 'Could not generate a temporary password.');
+        return;
+      }
+
+      const delivered = await notify({
+        title: 'GOM Temporary Password',
+        body: `Phone ${issueRes.phoneNumber}: Your temporary password is ${issueRes.tempPassword}. Valid for ${issueRes.expiresInMinutes || 10} minutes. Sign in and change your password in Settings.`,
+        tag: 'gom-temp-password',
+        force: true,
+      });
+
+      setRecoveryNotice({
+        phoneNumber: issueRes.phoneNumber || fullPhone,
+        expiresInMinutes: issueRes.expiresInMinutes || 10,
+        notificationDelivered: delivered,
+      });
+      setSuccess(
+        delivered
+          ? `Identity verified! A temporary password has been sent via notification for ${issueRes.phoneNumber || fullPhone}.`
+          : 'Identity verified, but push notifications are blocked on this device. Please allow notifications and try again.'
+      );
+    } catch {
+      setError('Could not complete device passkey recovery. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -546,7 +679,8 @@ export const AuthScreens: React.FC = () => {
                           <Phone size={16} />
                         </span>
                         <input
-                          type="text"
+                          type="tel"
+                          autoComplete="tel"
                           required
                           placeholder={loginCountryCode === '+251' ? t('ethiopianPhonePlaceholder') : t('phonePlaceholder')}
                           value={phoneNumber}
@@ -563,7 +697,7 @@ export const AuthScreens: React.FC = () => {
                       <button 
                         type="button" 
                         onClick={() => handleSwitchView('forgot')}
-                        className="text-xs text-bronze hover:text-bronze-hover hover:underline font-bold transition-all"
+                        className="text-xs text-bronze hover:text-bronze-hover hover:underline font-bold transition-all cursor-pointer"
                       >
                         {t('forgotPassword')}
                       </button>
@@ -574,6 +708,7 @@ export const AuthScreens: React.FC = () => {
                       </span>
                       <input
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
                         required
                         placeholder="••••••••"
                         value={password}
@@ -590,15 +725,15 @@ export const AuthScreens: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center select-none py-1">
+                  <div className="flex items-center justify-between select-none py-1">
                     <label className="flex items-center gap-2.5 cursor-pointer text-xs text-slate-600 font-semibold group">
                       <input
                         type="checkbox"
                         checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
+                        onChange={(e) => handleToggleRememberMe(e.target.checked)}
                         className="w-4.5 h-4.5 text-bronze border-slate-300 rounded-lg focus:ring-bronze bg-slate-50 cursor-pointer accent-bronze transition-all"
                       />
-                      <span className="group-hover:text-slate-800 transition-colors">{t('rememberMe')}</span>
+                      <span className="group-hover:text-slate-800 transition-colors">{t('rememberMe')} (Password)</span>
                     </label>
                   </div>
 
@@ -737,24 +872,19 @@ export const AuthScreens: React.FC = () => {
                   )}
 
                   {!notifGranted && notifPermission !== 'unsupported' && (
-                    <div className="p-3 bg-amber-50/80 border border-amber-200/80 rounded-xl flex items-center justify-between gap-2.5 text-left">
+                    <div className="px-3.5 py-2.5 bg-amber-50/80 border border-amber-200/80 rounded-xl flex items-center justify-between gap-2.5 text-left">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
                           <Bell size={15} />
                         </div>
-                        <div className="min-w-0">
-                          <span className="block text-[11px] font-black text-slate-800 leading-tight">
-                            Allow Push Notifications
-                          </span>
-                          <span className="block text-[10px] font-semibold text-slate-500 leading-snug mt-0.5">
-                            Get alerts for completed orders, 5-min timers, bonuses &amp; withdrawals.
-                          </span>
-                        </div>
+                        <span className="block text-xs font-extrabold text-slate-800 truncate">
+                          Allow Push Notifications
+                        </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => void enableNotifications()}
-                        className="px-3 py-1.5 rounded-lg bg-[#1C2B2D] hover:bg-[#142022] active:scale-95 text-white text-[10px] font-black uppercase tracking-wider shrink-0 cursor-pointer transition-all"
+                        className="px-3.5 py-1.5 rounded-lg bg-[#1C2B2D] hover:bg-[#142022] active:scale-95 text-white text-[11px] font-extrabold shrink-0 cursor-pointer transition-all"
                       >
                         Allow
                       </button>
@@ -835,6 +965,7 @@ export const AuthScreens: React.FC = () => {
                       </span>
                       <input
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
                         required
                         placeholder="••••••••"
                         value={confirmPassword}
@@ -842,6 +973,18 @@ export const AuthScreens: React.FC = () => {
                         className="w-full bg-slate-50 text-slate-800 text-sm pl-10 pr-10 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-bronze/40 focus:border-bronze focus:bg-white transition-all font-medium placeholder-slate-400/80 shadow-xs"
                       />
                     </div>
+                  </div>
+
+                  <div className="flex items-center select-none py-0.5">
+                    <label className="flex items-center gap-2.5 cursor-pointer text-xs text-slate-600 font-semibold group">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => handleToggleRememberMe(e.target.checked)}
+                        className="w-4.5 h-4.5 text-bronze border-slate-300 rounded-lg focus:ring-bronze bg-slate-50 cursor-pointer accent-bronze transition-all"
+                      />
+                      <span className="group-hover:text-slate-800 transition-colors">{t('rememberMe')} (Password)</span>
+                    </label>
                   </div>
 
                   <button
@@ -873,7 +1016,7 @@ export const AuthScreens: React.FC = () => {
             );
           })()}
 
-          {/* FORGOT PASSWORD VIEW */}
+          {/* FORGOT PASSWORD VIEW - DEVICE PASSKEY RECOVERY */}
           {view === 'forgot' && (
             <motion.div
               initial={{ opacity: 0, y: 15 }}
@@ -882,38 +1025,52 @@ export const AuthScreens: React.FC = () => {
               className="flex-1 flex flex-col justify-between"
             >
               <div>
-                <div className="mb-6 flex items-center gap-2.5">
-                  <button 
+                <div className="mb-5 flex items-center gap-2.5">
+                  <button
+                    type="button"
                     onClick={() => handleSwitchView('login')}
-                    className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-all"
+                    className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-all cursor-pointer"
                   >
                     <ArrowLeft size={18} />
                   </button>
                   <div>
-                    <h2 className="text-xl font-black tracking-tight text-slate-800">{t('resetPasswordTitle')}</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">{t('resetPasswordSub')}</p>
+                    <h2 className="text-xl font-black tracking-tight text-slate-800">Recover Password</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">Verify it&apos;s you with your device passkey</p>
+                  </div>
+                </div>
+
+                {/* Device Passkey Info Card */}
+                <div className="mb-4 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-start gap-3 text-left">
+                  <div className="w-9 h-9 rounded-xl bg-[#1C2B2D] text-amber-300 flex items-center justify-center shrink-0">
+                    <Fingerprint size={18} />
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-extrabold text-slate-800">Device Passkey Verification Required</p>
+                    <p className="text-[11px] font-medium text-slate-500 leading-relaxed">
+                      Verify using your phone&apos;s Fingerprint, Face ID, Pattern, or PIN. Device Passkey must be activated inside the app beforehand to recover your account.
+                    </p>
                   </div>
                 </div>
 
                 <form onSubmit={handleForgotPassword} className="space-y-4">
                   {error && (
-                    <motion.div 
+                    <motion.div
                       initial={{ scale: 0.95, opacity: 0 }}
                       animate={{ scale: 1, opacity: 1 }}
-                      className="p-3 bg-red-50 text-red-600 rounded-xl text-xs font-semibold border border-red-100 flex items-center gap-2"
+                      className="p-3 bg-red-50 text-red-600 rounded-xl text-xs font-semibold border border-red-100 flex items-start gap-2 text-left"
                     >
-                      <span className="w-1.5 h-1.5 bg-red-500 rounded-full shrink-0" />
+                      <AlertCircle size={15} className="shrink-0 mt-0.5" />
                       <span>{error}</span>
                     </motion.div>
                   )}
 
                   {success && (
-                    <motion.div 
+                    <motion.div
                       initial={{ scale: 0.95, opacity: 0 }}
                       animate={{ scale: 1, opacity: 1 }}
-                      className="p-3 bg-emerald-50 text-emerald-600 rounded-xl text-xs font-semibold border border-emerald-100 flex items-center gap-2"
+                      className="p-3.5 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-semibold border border-emerald-200/80 flex items-start gap-2 text-left"
                     >
-                      <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full shrink-0" />
+                      <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-600" />
                       <span>{success}</span>
                     </motion.div>
                   )}
@@ -937,7 +1094,7 @@ export const AuthScreens: React.FC = () => {
                           <Phone size={16} />
                         </span>
                         <input
-                          type="text"
+                          type="tel"
                           required
                           placeholder={forgotCountryCode === '+251' ? t('ethiopianPhonePlaceholder') : t('phonePlaceholder')}
                           value={phoneNumber}
@@ -948,54 +1105,57 @@ export const AuthScreens: React.FC = () => {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-widest mb-1.5">{t('newSecurePasswordLabel')}</label>
-                    <div className="relative group">
-                      <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-bronze transition-colors">
-                        <Lock size={16} />
-                      </span>
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        placeholder="••••••••"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="w-full bg-slate-50 text-slate-800 text-sm pl-10 pr-10 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-bronze/40 focus:border-bronze focus:bg-white transition-all font-medium placeholder-slate-400/80 shadow-xs"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-extrabold text-slate-500 uppercase tracking-widest mb-1.5">{t('confirmNewPasswordLabel')}</label>
-                    <div className="relative group">
-                      <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-bronze transition-colors">
-                        <Lock size={16} />
-                      </span>
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        placeholder="••••••••"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        className="w-full bg-slate-50 text-slate-800 text-sm pl-10 pr-10 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-bronze/40 focus:border-bronze focus:bg-white transition-all font-medium placeholder-slate-400/80 shadow-xs"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isLoading}
-                    className="w-full bg-gradient-to-r from-bronze to-bronze-hover hover:from-bronze-hover hover:to-bronze text-white font-extrabold py-3.5 px-4 rounded-xl shadow-[0_4px_14px_rgba(212,163,89,0.3)] hover:shadow-[0_6px_20px_rgba(212,163,89,0.4)] active:scale-[0.98] transition-all flex items-center justify-center text-sm gap-2 mt-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
-                  >
-                    {isLoading ? (
-                      <div className="flex items-center gap-2">
-                        <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                        <span>{t('updatingBtn')}</span>
+                  {recoveryNotice ? (
+                    <div className="space-y-3 pt-1">
+                      <div className="p-3.5 rounded-2xl bg-amber-50/90 border border-amber-200/80 text-left space-y-1.5">
+                        <div className="flex items-center gap-2 text-amber-800 text-xs font-extrabold">
+                          <Bell size={14} className="shrink-0" />
+                          <span>Check Your Notification Bar</span>
+                        </div>
+                        <p className="text-[11px] font-semibold text-amber-900/80 leading-relaxed">
+                          Use the temporary password sent for <span className="font-extrabold">{recoveryNotice.phoneNumber}</span> (valid for {recoveryNotice.expiresInMinutes} minutes) to sign in. Once signed in, change your password inside Settings.
+                        </p>
                       </div>
-                    ) : (
-                      t('saveNewPasswordBtn')
-                    )}
-                  </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginCountryCode(forgotCountryCode);
+                          handleSwitchView('login', { keepPhone: true, clearPassword: true });
+                        }}
+                        className="w-full bg-gradient-to-r from-bronze to-bronze-hover hover:from-bronze-hover hover:to-bronze text-white font-extrabold py-3.5 px-4 rounded-xl shadow-[0_4px_14px_rgba(212,163,89,0.3)] active:scale-[0.98] transition-all flex items-center justify-center text-sm gap-2 cursor-pointer"
+                      >
+                        <KeyRound size={16} />
+                        <span>Sign In with Temporary Password</span>
+                      </button>
+
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        Verify Again &amp; Resend Notification
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      className="w-full bg-gradient-to-r from-[#1C2B2D] to-[#263C3F] hover:from-[#142022] hover:to-[#1C2B2D] text-white font-extrabold py-3.5 px-4 rounded-xl shadow-[0_6px_18px_rgba(28,43,45,0.28)] active:scale-[0.98] transition-all flex items-center justify-center text-sm gap-2 mt-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
+                    >
+                      {isLoading ? (
+                        <div className="flex items-center gap-2">
+                          <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                          <span>Verifying Passkey...</span>
+                        </div>
+                      ) : (
+                        <>
+                          <Fingerprint size={18} />
+                          <span>Verify with Device Passkey</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </form>
               </div>
             </motion.div>

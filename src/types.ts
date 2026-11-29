@@ -64,6 +64,13 @@ export interface User {
   onboardingCompleted?: boolean; // Set to false right after registration until user selects a material method
   materialMode?: MaterialMode; // 'random' (existing progressive system) or 'fixed' (5 fixed recharge levels)
   fixedLevel?: FixedMaterialLevel; // Selected level (1-5) when materialMode === 'fixed'
+  passkeyEnabled?: boolean; // Must be explicitly activated inside the app to allow passkey password recovery
+  passkeyDeviceId?: string; // Device ID bound to the activated passkey
+  passkeyCredentialId?: string; // Platform passkey credential identifier
+  passkeyActivatedAt?: string; // ISO timestamp when passkey was activated
+  tempPasswordHash?: string; // SHA-256 hash of short-time recovery password
+  tempPasswordExpiresAt?: string; // ISO expiration timestamp for short-time recovery password
+  mustChangePassword?: boolean; // Prompts user to set a new password in Settings after temporary password login
 }
 
 export interface LockedOrderData {

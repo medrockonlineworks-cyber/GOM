@@ -129,12 +129,17 @@ export const secureStorage = {
     try {
       const rawValue = localStorage.getItem(key);
       if (!rawValue) return null;
-      // If the string is a valid hex and we can decrypt it successfully, return decrypted.
-      // Otherwise, we gracefully fall back to the raw value (useful during migration of existing unencrypted keys).
-      if (/^[0-9a-fA-F]+$/.test(rawValue)) {
+
+      if (rawValue.startsWith('enc:v1:')) {
+        const hex = rawValue.slice('enc:v1:'.length);
+        if (!hex) return '';
+        return decryptData(hex, 'gom_secure_salt');
+      }
+
+      // Backward compatibility for legacy unprefixed hex-encrypted values
+      if (rawValue.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(rawValue)) {
         const decrypted = decryptData(rawValue, 'gom_secure_salt');
-        
-        // Ensure decrypted string doesn't contain bad control characters (< 32, except 9, 10, 13)
+
         let hasBadControlChars = false;
         if (decrypted) {
           for (let i = 0; i < decrypted.length; i++) {
@@ -146,7 +151,7 @@ export const secureStorage = {
           }
         }
 
-        if (!hasBadControlChars && decrypted && (decrypted.startsWith('{') || decrypted.startsWith('[') || decrypted.startsWith('"') || /^[GOMa-zA-Z0-9_-]+$/.test(decrypted))) {
+        if (!hasBadControlChars && decrypted && /^[\x20-\x7E\t\n\r]+$/.test(decrypted)) {
           return decrypted;
         }
       }
@@ -157,9 +162,8 @@ export const secureStorage = {
   },
   setItem: (key: string, value: string): void => {
     try {
-      // Encrypt the value before writing to localStorage
       const encrypted = encryptData(value, 'gom_secure_salt');
-      localStorage.setItem(key, encrypted);
+      localStorage.setItem(key, `enc:v1:${encrypted}`);
     } catch (e) {
       localStorage.setItem(key, value);
     }

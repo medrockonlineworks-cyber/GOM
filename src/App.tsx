@@ -43,6 +43,7 @@ import {
   Download,
   Share,
   UploadCloud,
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Trash2,
@@ -857,6 +858,7 @@ function AppContent() {
   ];
 
   const [activeTab, setActiveTab] = useState<UserTab>('home');
+  const [openSettingsRequested, setOpenSettingsRequested] = useState(false);
   const [isAdminView, setIsAdminView] = useState(() => {
     return Boolean(currentUser && (currentUser.role === 'admin' || isSamePhone(currentUser.phoneNumber, '0926193920')));
   });
@@ -1355,6 +1357,28 @@ function AppContent() {
         </div>
       </header>
 
+      {currentUser?.mustChangePassword && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+            <span className="text-[11px] font-extrabold text-amber-900 truncate">
+              Temporary password active — set a new password in Settings
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsAdminView(false);
+              setActiveTab('my');
+              setOpenSettingsRequested(true);
+            }}
+            className="px-3 py-1.5 rounded-lg bg-[#1C2B2D] hover:bg-[#142022] active:scale-95 text-white text-[10px] font-extrabold shrink-0 cursor-pointer transition-all"
+          >
+            Change Now
+          </button>
+        </div>
+      )}
+
       {/* DYNAMIC SCENE CONTAINER */}
       <div className="flex-1 overflow-y-auto flex flex-col relative">
         <AnimatePresence mode="wait">
@@ -1397,6 +1421,8 @@ function AppContent() {
                   setSupportModalOpen={setSupportModalOpen}
                   prefillRechargeAmount={prefillRechargeAmount}
                   onToggleAdminView={setIsAdminView}
+                  autoOpenSettings={openSettingsRequested}
+                  onAutoOpenSettingsHandled={() => setOpenSettingsRequested(false)}
                 />
               )}
             </motion.div>

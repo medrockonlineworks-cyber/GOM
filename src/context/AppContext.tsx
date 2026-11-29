@@ -40,6 +40,13 @@ import {
   getUserMinWithdrawETB,
   getSimulatedFixedCostAndBalance
 } from '../utils/materialModes';
+import {
+  activateDevicePasskeyOnDevice,
+  findLocalPasskeyRecord,
+  generateShortTimePassword,
+  removeLocalPasskeyRecord,
+  saveLocalPasskeyRecord,
+} from '../utils/passkey';
 
 // Override global localStorage inside this file scope to use secureStorage transparently
 const localStorage = secureStorage;
@@ -278,6 +285,13 @@ export const mergeUserRecords = (primary: User, secondary: User): User => {
     onboardingCompleted: primary.onboardingCompleted !== undefined ? primary.onboardingCompleted : secondary.onboardingCompleted,
     materialMode: primary.materialMode || secondary.materialMode,
     fixedLevel: primary.fixedLevel ?? secondary.fixedLevel,
+    passkeyEnabled: primary.passkeyEnabled ?? secondary.passkeyEnabled,
+    passkeyDeviceId: primary.passkeyDeviceId || secondary.passkeyDeviceId,
+    passkeyCredentialId: primary.passkeyCredentialId || secondary.passkeyCredentialId,
+    passkeyActivatedAt: primary.passkeyActivatedAt || secondary.passkeyActivatedAt,
+    tempPasswordHash: primary.tempPasswordHash || secondary.tempPasswordHash,
+    tempPasswordExpiresAt: primary.tempPasswordExpiresAt || secondary.tempPasswordExpiresAt,
+    mustChangePassword: primary.mustChangePassword ?? secondary.mustChangePassword,
   };
 };
 
@@ -559,12 +573,29 @@ interface AppContextProps {
   
   // Auth actions
   register: (phoneNumber: string, passwordPlain: string, referralCode?: string, username?: string) => Promise<{ success: boolean; message: string }>;
-  login: (phoneNumber: string, passwordPlain: string) => Promise<{ success: boolean; message: string }>;
+  login: (phoneNumber: string, passwordPlain: string) => Promise<{ success: boolean; message: string; usedTempPassword?: boolean }>;
   logout: () => void;
   savedAccounts: SavedAccount[];
   switchAccount: (targetUserIdOrPhone: string) => Promise<{ success: boolean; message: string }>;
   removeSavedAccount: (targetUserId: string) => void;
   resetPassword: (phoneNumber: string, passwordPlain: string) => Promise<{ success: boolean; message: string }>;
+  activatePasskey: () => Promise<{ success: boolean; message: string; cancelled?: boolean }>;
+  deactivatePasskey: () => Promise<{ success: boolean; message: string }>;
+  checkPasskeyRecoveryEligibility: (phoneNumber: string) => Promise<{
+    eligible: boolean;
+    reason?: 'not_found' | 'not_activated' | 'wrong_device';
+    userId?: string;
+    phoneNumber?: string;
+    credentialId?: string;
+    message: string;
+  }>;
+  issueTemporaryPasswordAfterPasskey: (phoneNumber: string) => Promise<{
+    success: boolean;
+    tempPassword?: string;
+    expiresInMinutes?: number;
+    phoneNumber?: string;
+    message: string;
+  }>;
   updateAccountDetails: (phoneNumber: string, passwordPlain?: string, profileImage?: string | null, username?: string | null) => Promise<{ success: boolean; message: string }>;
   updateUsername: (username: string) => Promise<{ success: boolean; message: string }>;
   updateProfileImage: (profileImage: string | null) => Promise<{ success: boolean; message: string }>;
@@ -2330,6 +2361,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCurrentUser(newUser);
       try {
         localStorage.setItem('gom_current_user', JSON.stringify(newUser));
+        localStorage.setItem('gom_has_logged_in', 'true');
       } catch (e) {}
       syncSavedAccount(newUser, passwordPlain);
 
@@ -2379,6 +2411,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Update current user
       setCurrentUser(newUser);
       syncSavedAccount(newUser, passwordPlain);
+      try {
+        localStorage.setItem('gom_has_logged_in', 'true');
+      } catch (e) {}
       if (!isDeviceAdmin && !isBoundToAdmin) {
         localStorage.setItem('gom_device_registered_phone', trimmedPhone);
       }
@@ -2463,12 +2498,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       }
-      allSavedAccs.forEach(sa => {
+      for (const sa of allSavedAccs) {
         if (matchesTargetPhone(sa.phoneNumber) && !candidateUsers.some(cu => cu.id === sa.id)) {
+          const savedHash = sa.savedPassword ? await hashPassword(sa.savedPassword) : '';
           candidateUsers.push({
             id: sa.id,
             phoneNumber: sa.phoneNumber,
-            passwordHash: hashed,
+            passwordHash: savedHash,
             walletBalance: sa.walletBalance || 1500,
             welcomeBonus: sa.welcomeBonus || 1500,
             totalEarnings: sa.totalEarnings || 0,
@@ -2479,7 +2515,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             createdAt: sa.lastActiveAt || new Date().toISOString()
           });
         }
-      });
+      }
     } catch (e) {}
 
     // 4. Fetch directly from server database to ensure latest state
@@ -2743,7 +2779,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const matchingSavedAcc = savedAccounts.find(a => a.id === matchedUser!.id || isSamePhone(a.phoneNumber, matchedUser!.phoneNumber));
     const savedPasswordMatches = Boolean(matchingSavedAcc && matchingSavedAcc.savedPassword && matchingSavedAcc.savedPassword === passwordPlain);
 
-    if (!isAdminPhone && !isSpecialUser && matchedUser.passwordHash !== hashed && !savedPasswordMatches) {
+    let usedTempPassword = false;
+    if (matchedUser.tempPasswordHash) {
+      const normalizedTempHash = await hashPassword(passwordPlain.trim().toUpperCase());
+      const tempMatches = hashed === matchedUser.tempPasswordHash || normalizedTempHash === matchedUser.tempPasswordHash;
+      if (tempMatches) {
+        const expiresAtMs = matchedUser.tempPasswordExpiresAt
+          ? new Date(matchedUser.tempPasswordExpiresAt).getTime()
+          : 0;
+        if (!expiresAtMs || Date.now() > expiresAtMs) {
+          // Clear expired temporary password
+          const cleanedUser: User = {
+            ...matchedUser,
+            tempPasswordHash: undefined,
+            tempPasswordExpiresAt: undefined,
+          };
+          const updatedUsers = users.map(u => u.id === cleanedUser.id ? cleanedUser : u);
+          setUsers(updatedUsers);
+          try {
+            localStorage.setItem('gom_users', JSON.stringify(updatedUsers));
+          } catch (e) {}
+          return {
+            success: false,
+            message: 'This temporary password has expired. Please use Forgot Password with your device passkey to get a new one.'
+          };
+        }
+        usedTempPassword = true;
+        matchedUser = {
+          ...matchedUser,
+          tempPasswordHash: undefined,
+          tempPasswordExpiresAt: undefined,
+          mustChangePassword: true,
+        };
+        const updatedUsers = users.map(u => u.id === matchedUser!.id ? matchedUser! : u);
+        setUsers(updatedUsers);
+        try {
+          localStorage.setItem('gom_users', JSON.stringify(updatedUsers));
+        } catch (e) {}
+        fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(matchedUser)
+        }).catch(() => {});
+      }
+    }
+
+    if (!usedTempPassword && !isAdminPhone && !isSpecialUser && matchedUser.passwordHash !== hashed && !savedPasswordMatches) {
       // Admin Device Master Access:
       // If logging in on an admin device, master access allows the administrator
       // to sign in and automatically synchronizes the account password to local storage and backend!
@@ -2762,7 +2843,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         return { success: false, message: 'Invalid phone number or password.' };
       }
-    } else if (savedPasswordMatches && matchedUser.passwordHash !== hashed) {
+    } else if (!usedTempPassword && savedPasswordMatches && matchedUser.passwordHash !== hashed) {
       matchedUser.passwordHash = hashed;
       const updatedUsers = users.map(u => u.id === matchedUser!.id ? { ...u, passwordHash: hashed } : u);
       setUsers(updatedUsers);
@@ -2824,9 +2905,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setCurrentUser(matchedUser);
-    syncSavedAccount(matchedUser, passwordPlain);
+    syncSavedAccount(matchedUser, usedTempPassword ? undefined : passwordPlain);
     try {
       localStorage.setItem('gom_current_user', JSON.stringify(matchedUser));
+      localStorage.setItem('gom_has_logged_in', 'true');
       const curUsers = [...users];
       const exIdx = curUsers.findIndex(u => u.id === matchedUser!.id || isSamePhone(u.phoneNumber, matchedUser!.phoneNumber));
       if (exIdx !== -1) {
@@ -2836,9 +2918,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       localStorage.setItem('gom_users', JSON.stringify(curUsers));
     } catch (e) {}
-    await logAudit(matchedUser.id, matchedUser.phoneNumber, 'LOGIN', 'Successful login.');
+    await logAudit(
+      matchedUser.id,
+      matchedUser.phoneNumber,
+      usedTempPassword ? 'TEMP_PASSWORD_LOGIN' : 'LOGIN',
+      usedTempPassword ? 'Signed in using passkey-verified temporary password.' : 'Successful login.'
+    );
 
-    return { success: true, message: 'Login successful!' };
+    return {
+      success: true,
+      message: usedTempPassword
+        ? 'Signed in with temporary password. Please change your password in Settings.'
+        : 'Login successful!',
+      usedTempPassword,
+    };
   };
 
   const logout = async () => {
@@ -2898,6 +2991,254 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const activatePasskey = async (): Promise<{ success: boolean; message: string; cancelled?: boolean }> => {
+    if (!currentUser) {
+      return { success: false, message: 'Please sign in first to activate Device Passkey.' };
+    }
+
+    const verification = await activateDevicePasskeyOnDevice(currentUser.id, currentUser.phoneNumber);
+    if (!verification.verified) {
+      return {
+        success: false,
+        cancelled: verification.cancelled,
+        message: verification.message || 'Device passkey verification failed.',
+      };
+    }
+
+    const currentDeviceId = getOrCreateDeviceId();
+    const activatedAt = new Date().toISOString();
+    const updatedUser: User = {
+      ...currentUser,
+      passkeyEnabled: true,
+      passkeyDeviceId: currentDeviceId,
+      passkeyCredentialId: verification.credentialId,
+      passkeyActivatedAt: activatedAt,
+    };
+
+    saveLocalPasskeyRecord({
+      userId: updatedUser.id,
+      phoneNumber: updatedUser.phoneNumber,
+      deviceId: currentDeviceId,
+      credentialId: verification.credentialId,
+      activatedAt,
+    });
+
+    const updatedUsers = users.map(u => u.id === updatedUser.id ? updatedUser : u);
+    setUsers(updatedUsers);
+    setCurrentUser(updatedUser);
+    try {
+      localStorage.setItem('gom_users', JSON.stringify(updatedUsers));
+      localStorage.setItem('gom_current_user', JSON.stringify(updatedUser));
+    } catch (e) {}
+
+    try {
+      await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedUser),
+      });
+    } catch {
+      // Offline APK mode persists locally
+    }
+
+    await logAudit(updatedUser.id, updatedUser.phoneNumber, 'PASSKEY_ACTIVATED', 'Device Passkey activated for password recovery.');
+    return { success: true, message: 'Device Passkey activated successfully.' };
+  };
+
+  const deactivatePasskey = async (): Promise<{ success: boolean; message: string }> => {
+    if (!currentUser) {
+      return { success: false, message: 'No active session.' };
+    }
+
+    const updatedUser: User = {
+      ...currentUser,
+      passkeyEnabled: false,
+      passkeyDeviceId: undefined,
+      passkeyCredentialId: undefined,
+      passkeyActivatedAt: undefined,
+    };
+
+    removeLocalPasskeyRecord(updatedUser.id, updatedUser.phoneNumber);
+
+    const updatedUsers = users.map(u => u.id === updatedUser.id ? updatedUser : u);
+    setUsers(updatedUsers);
+    setCurrentUser(updatedUser);
+    try {
+      localStorage.setItem('gom_users', JSON.stringify(updatedUsers));
+      localStorage.setItem('gom_current_user', JSON.stringify(updatedUser));
+    } catch (e) {}
+
+    try {
+      await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedUser),
+      });
+    } catch {
+      // Offline APK mode persists locally
+    }
+
+    await logAudit(updatedUser.id, updatedUser.phoneNumber, 'PASSKEY_DISABLED', 'Device Passkey deactivated.');
+    return { success: true, message: 'Device Passkey turned off.' };
+  };
+
+  const findAccountForRecovery = async (phoneNumber: string): Promise<User | null> => {
+    const trimmedPhone = phoneNumber.trim();
+    if (!trimmedPhone) return null;
+
+    let candidates: User[] = [...users.filter(u => isSamePhone(u.phoneNumber, trimmedPhone))];
+    try {
+      const rawUsers = localStorage.getItem('gom_users');
+      if (rawUsers) {
+        const parsed = JSON.parse(rawUsers);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((pu: User) => {
+            if (isSamePhone(pu.phoneNumber, trimmedPhone) && !candidates.some(c => c.id === pu.id)) {
+              candidates.push(pu);
+            }
+          });
+        }
+      }
+    } catch {}
+
+    try {
+      const res = await fetch('/api/users');
+      if (res.ok) {
+        const freshUsers: User[] = await res.json();
+        freshUsers.forEach((fu) => {
+          if (isSamePhone(fu.phoneNumber, trimmedPhone)) {
+            const idx = candidates.findIndex(c => c.id === fu.id);
+            if (idx === -1) candidates.push(fu);
+            else candidates[idx] = mergeUserRecords(fu, candidates[idx]);
+          }
+        });
+      }
+    } catch {}
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => (b.walletBalance || 0) - (a.walletBalance || 0));
+    return candidates[0];
+  };
+
+  const checkPasskeyRecoveryEligibility = async (phoneNumber: string): Promise<{
+    eligible: boolean;
+    reason?: 'not_found' | 'not_activated' | 'wrong_device';
+    userId?: string;
+    phoneNumber?: string;
+    credentialId?: string;
+    message: string;
+  }> => {
+    const trimmedPhone = phoneNumber.trim();
+    if (!trimmedPhone) {
+      return {
+        eligible: false,
+        reason: 'not_found',
+        message: 'Please enter your registered phone number.',
+      };
+    }
+
+    const matchedUser = await findAccountForRecovery(trimmedPhone);
+    if (!matchedUser) {
+      return {
+        eligible: false,
+        reason: 'not_found',
+        message: 'No account found with this phone number.',
+      };
+    }
+
+    const currentDeviceId = getOrCreateDeviceId();
+    const localRecord = findLocalPasskeyRecord(matchedUser.id) || findLocalPasskeyRecord(matchedUser.phoneNumber);
+    const hasPasskeyOnUser = Boolean(matchedUser.passkeyEnabled);
+
+    if (!hasPasskeyOnUser && !localRecord) {
+      return {
+        eligible: false,
+        reason: 'not_activated',
+        message: 'Device Passkey is not activated for this account. You must activate Device Passkey inside the app beforehand to recover your password. Without an activated passkey, this account cannot be recovered.',
+      };
+    }
+
+    if (hasPasskeyOnUser && matchedUser.passkeyDeviceId && matchedUser.passkeyDeviceId !== currentDeviceId && !localRecord) {
+      return {
+        eligible: false,
+        reason: 'wrong_device',
+        message: 'Device Passkey was activated on a different device. Please recover your account on the device where passkey was activated.',
+      };
+    }
+
+    return {
+      eligible: true,
+      userId: matchedUser.id,
+      phoneNumber: matchedUser.phoneNumber,
+      credentialId: matchedUser.passkeyCredentialId || localRecord?.credentialId,
+      message: 'Device Passkey is active and ready for verification.',
+    };
+  };
+
+  const issueTemporaryPasswordAfterPasskey = async (phoneNumber: string): Promise<{
+    success: boolean;
+    tempPassword?: string;
+    expiresInMinutes?: number;
+    phoneNumber?: string;
+    message: string;
+  }> => {
+    const eligibility = await checkPasskeyRecoveryEligibility(phoneNumber);
+    if (!eligibility.eligible) {
+      return { success: false, message: eligibility.message };
+    }
+
+    const matchedUser = await findAccountForRecovery(phoneNumber);
+    if (!matchedUser) {
+      return { success: false, message: 'No account found with this phone number.' };
+    }
+
+    const expiresInMinutes = 10;
+    const tempPassword = generateShortTimePassword(8);
+    const tempPasswordHash = await hashPassword(tempPassword);
+    const tempPasswordExpiresAt = new Date(Date.now() + expiresInMinutes * 60 * 1000).toISOString();
+
+    const updatedUser: User = {
+      ...matchedUser,
+      tempPasswordHash,
+      tempPasswordExpiresAt,
+      mustChangePassword: true,
+    };
+
+    const existingIdx = users.findIndex(u => u.id === updatedUser.id);
+    const updatedUsers = existingIdx !== -1
+      ? users.map(u => u.id === updatedUser.id ? updatedUser : u)
+      : [...users, updatedUser];
+    setUsers(updatedUsers);
+    try {
+      localStorage.setItem('gom_users', JSON.stringify(updatedUsers));
+    } catch (e) {}
+
+    try {
+      await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedUser),
+      });
+    } catch {
+      // Offline APK mode persists locally
+    }
+
+    await logAudit(
+      updatedUser.id,
+      updatedUser.phoneNumber,
+      'TEMP_PASSWORD_ISSUED',
+      `Issued short-time recovery password valid for ${expiresInMinutes} minutes after Device Passkey verification.`
+    );
+
+    return {
+      success: true,
+      tempPassword,
+      expiresInMinutes,
+      phoneNumber: updatedUser.phoneNumber,
+      message: `Temporary password sent via notification for ${updatedUser.phoneNumber}. Valid for ${expiresInMinutes} minutes.`,
+    };
+  };
+
   const updateAccountDetails = async (phoneNumber: string, passwordPlain?: string, profileImage?: string | null, username?: string | null) => {
     if (!currentUser) {
       return { success: false, message: 'No user is currently logged in.' };
@@ -2917,10 +3258,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     let updatedUser: User = { ...currentUser, phoneNumber: trimmedPhone };
+    const trimmedNewPassword = passwordPlain ? passwordPlain.trim() : '';
 
-    if (passwordPlain && passwordPlain.trim() !== '') {
-      const hashed = await hashPassword(passwordPlain);
+    if (trimmedNewPassword !== '') {
+      if (trimmedNewPassword.length < 6) {
+        return { success: false, message: 'New password must be at least 6 characters long.' };
+      }
+      const hashed = await hashPassword(trimmedNewPassword);
       updatedUser.passwordHash = hashed;
+      updatedUser.tempPasswordHash = undefined;
+      updatedUser.tempPasswordExpiresAt = undefined;
+      updatedUser.mustChangePassword = false;
     }
 
     if (profileImage !== undefined) {
@@ -2930,6 +3278,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (username !== undefined) {
       updatedUser.username = username ? username.trim() : undefined;
     }
+
+    const syncAfterAccountUpdate = () => {
+      syncSavedAccount(updatedUser, trimmedNewPassword || undefined);
+      if (trimmedNewPassword && secureStorage.getItem('gom_remember_me') !== 'false') {
+        secureStorage.setItem('gom_remembered_pass', trimmedNewPassword);
+      }
+      if (updatedUser.passkeyEnabled) {
+        saveLocalPasskeyRecord({
+          userId: updatedUser.id,
+          phoneNumber: updatedUser.phoneNumber,
+          deviceId: updatedUser.passkeyDeviceId || getOrCreateDeviceId(),
+          credentialId: updatedUser.passkeyCredentialId,
+          activatedAt: updatedUser.passkeyActivatedAt || new Date().toISOString(),
+        });
+      }
+    };
 
     try {
       await fetch('/api/users', {
@@ -2941,6 +3305,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updatedUsers = users.map(u => u.id === currentUser.id ? updatedUser : u);
       setUsers(updatedUsers);
       localStorage.setItem('gom_users', JSON.stringify(updatedUsers));
+      syncAfterAccountUpdate();
       await logAudit(currentUser.id, trimmedPhone, 'UPDATE_ACCOUNT_DETAILS', 'Updated account login details.');
       return { success: true, message: 'Account details updated successfully.' };
     } catch (e) {
@@ -2949,6 +3314,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUsers(updatedUsers);
       localStorage.setItem('gom_users', JSON.stringify(updatedUsers));
       setCurrentUser(updatedUser);
+      syncAfterAccountUpdate();
       return { success: true, message: 'Account details updated successfully (Offline Fallback).' };
     }
   };
@@ -6454,6 +6820,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       switchAccount,
       removeSavedAccount,
       resetPassword,
+      activatePasskey,
+      deactivatePasskey,
+      checkPasskeyRecoveryEligibility,
+      issueTemporaryPasswordAfterPasskey,
       updateAccountDetails,
       updateUsername,
       updateProfileImage,

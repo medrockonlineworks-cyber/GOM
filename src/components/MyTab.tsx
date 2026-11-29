@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp, isSamePhone } from '../context/AppContext';
 import { Transaction } from '../types';
 import { useTranslation, formatUserPhoneId, formatPhoneNumbersInText, maskAccountNumber } from '../utils/translations';
@@ -49,7 +49,10 @@ import {
   Edit3,
   Plus,
   Download,
-  Bell
+  Bell,
+  Fingerprint,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 interface MyTabProps {
@@ -61,6 +64,8 @@ interface MyTabProps {
   setSupportModalOpen: (open: boolean) => void;
   prefillRechargeAmount: number;
   onToggleAdminView?: (open: boolean) => void;
+  autoOpenSettings?: boolean;
+  onAutoOpenSettingsHandled?: () => void;
 }
 
 const compressImage = (base64Str: string, maxWidth = 800, maxHeight = 800): Promise<string> => {
@@ -240,7 +245,9 @@ export const MyTab: React.FC<MyTabProps> = ({
   supportModalOpen, 
   setSupportModalOpen,
   prefillRechargeAmount,
-  onToggleAdminView
+  onToggleAdminView,
+  autoOpenSettings,
+  onAutoOpenSettingsHandled
 }) => {
   const { 
     currentUser, 
@@ -250,6 +257,8 @@ export const MyTab: React.FC<MyTabProps> = ({
     factoryReset,
     language,
     updateAccountDetails,
+    activatePasskey,
+    deactivatePasskey,
     updateUsername,
     updateProfileImage,
     registerWithdrawalAccount,
@@ -277,6 +286,8 @@ export const MyTab: React.FC<MyTabProps> = ({
     sendTestNotification,
   } = useNotifications();
   const [notifFeedback, setNotifFeedback] = useState<{ tone: 'success' | 'neutral'; message: string } | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyFeedback, setPasskeyFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const { getImageEntry: getRemoteImageEntry } = useRemoteImages();
   const [failedAccountBannerUrl, setFailedAccountBannerUrl] = useState<string | null>(null);
 
@@ -804,6 +815,8 @@ export const MyTab: React.FC<MyTabProps> = ({
   const [settingsPhone, setSettingsPhone] = useState('');
   const [settingsUsername, setSettingsUsername] = useState(currentUser?.username || '');
   const [settingsPassword, setSettingsPassword] = useState('');
+  const [settingsConfirmPassword, setSettingsConfirmPassword] = useState('');
+  const [showSettingsPassword, setShowSettingsPassword] = useState(false);
   const [settingsProfileImage, setSettingsProfileImage] = useState<string | null | undefined>(undefined);
   const [settingsError, setSettingsError] = useState('');
   const [settingsSuccess, setSettingsSuccess] = useState('');
@@ -1059,10 +1072,40 @@ export const MyTab: React.FC<MyTabProps> = ({
     setSettingsPhone(currentUser.phoneNumber);
     setSettingsUsername(currentUser.username || '');
     setSettingsPassword('');
+    setSettingsConfirmPassword('');
+    setShowSettingsPassword(false);
     setSettingsProfileImage(currentUser.profileImage || null);
     setSettingsError('');
     setSettingsSuccess('');
     setShowSettingsModal(true);
+  };
+
+  useEffect(() => {
+    if (autoOpenSettings && currentUser) {
+      openSettings();
+      onAutoOpenSettingsHandled?.();
+    }
+  }, [autoOpenSettings]);
+
+  const handleTogglePasskey = async () => {
+    if (passkeyBusy) return;
+    setPasskeyBusy(true);
+    setPasskeyFeedback(null);
+    try {
+      const res = currentUser.passkeyEnabled
+        ? await deactivatePasskey()
+        : await activatePasskey();
+      if (res.success) {
+        setPasskeyFeedback({ tone: 'success', message: res.message });
+      } else {
+        setPasskeyFeedback({ tone: 'error', message: res.message });
+      }
+      window.setTimeout(() => setPasskeyFeedback(null), 5000);
+    } catch {
+      setPasskeyFeedback({ tone: 'error', message: 'Unable to update Device Passkey.' });
+    } finally {
+      setPasskeyBusy(false);
+    }
   };
 
   const handleProfileImageFile = async (file: File) => {
@@ -1111,12 +1154,25 @@ export const MyTab: React.FC<MyTabProps> = ({
       return;
     }
 
+    const trimmedPassword = settingsPassword.trim();
+    if (trimmedPassword) {
+      if (trimmedPassword.length < 6) {
+        setSettingsError('New password must be at least 6 characters long.');
+        return;
+      }
+      if (settingsConfirmPassword && trimmedPassword !== settingsConfirmPassword.trim()) {
+        setSettingsError('New passwords do not match.');
+        return;
+      }
+    }
+
     setSettingsLoading('true');
     try {
-      const res = await updateAccountDetails(trimmedPhone, settingsPassword, settingsProfileImage, settingsUsername.trim());
+      const res = await updateAccountDetails(trimmedPhone, trimmedPassword, settingsProfileImage, settingsUsername.trim());
       if (res.success) {
         setSettingsSuccess(localT[language].successUpdate);
         setSettingsPassword('');
+        setSettingsConfirmPassword('');
         setTimeout(() => {
           setShowSettingsModal(false);
         }, 1200);
@@ -1657,13 +1713,13 @@ export const MyTab: React.FC<MyTabProps> = ({
                   </span>
                   <span className="text-[10px] font-bold text-slate-400 block truncate">
                     {notifEnabled && notifGranted
-                      ? 'Enabled for account & app alerts'
+                      ? 'On'
                       : notifPermission === 'denied'
-                        ? 'Blocked in device settings'
+                        ? 'Blocked'
                         : notifPermission === 'unsupported'
-                          ? 'Available in Android app'
+                          ? 'Unavailable'
                           : notifEnabled
-                            ? 'Tap to allow notifications'
+                            ? 'Tap to allow'
                             : 'Off'}
                   </span>
                 </div>
@@ -1730,6 +1786,75 @@ export const MyTab: React.FC<MyTabProps> = ({
               >
                 <CheckCircle2 size={13} className="shrink-0 text-emerald-600" />
                 <span>{notifFeedback.message}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Device Passkey (Password Recovery) - ALL USERS */}
+          <div className="space-y-1.5">
+            <div className="w-full min-h-[56px] bg-white text-slate-700 border border-slate-200/60 transition-all p-3.5 rounded-2xl flex items-center justify-between gap-2 text-left shadow-2xs">
+              <button
+                type="button"
+                disabled={passkeyBusy}
+                onClick={() => void handleTogglePasskey()}
+                className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer disabled:opacity-60"
+              >
+                <div
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
+                    currentUser.passkeyEnabled
+                      ? 'bg-emerald-50 text-emerald-600 border-emerald-200/60'
+                      : 'bg-amber-50 text-amber-600 border-amber-200/60'
+                  }`}
+                >
+                  <Fingerprint size={15} />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-black block text-slate-700">
+                    Device Passkey
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-400 block truncate">
+                    {passkeyBusy
+                      ? 'Verifying device...'
+                      : currentUser.passkeyEnabled
+                        ? 'Active for password recovery'
+                        : 'Activate for password recovery'}
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(currentUser.passkeyEnabled)}
+                aria-label="Toggle Device Passkey"
+                disabled={passkeyBusy}
+                onClick={() => void handleTogglePasskey()}
+                className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer flex items-center shrink-0 disabled:opacity-60 ${
+                  currentUser.passkeyEnabled
+                    ? 'bg-emerald-500 justify-end'
+                    : 'bg-slate-200 justify-start'
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow-xs block" />
+              </button>
+            </div>
+
+            {passkeyFeedback && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`px-3.5 py-2 rounded-xl text-[11px] font-bold border flex items-center gap-2 ${
+                  passkeyFeedback.tone === 'success'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
+                    : 'bg-red-50 text-red-700 border-red-200/80'
+                }`}
+              >
+                {passkeyFeedback.tone === 'success' ? (
+                  <CheckCircle2 size={13} className="shrink-0 text-emerald-600" />
+                ) : (
+                  <AlertCircle size={13} className="shrink-0 text-red-600" />
+                )}
+                <span>{passkeyFeedback.message}</span>
               </div>
             )}
           </div>
@@ -2216,6 +2341,15 @@ export const MyTab: React.FC<MyTabProps> = ({
 
               {/* Form Content */}
               <form onSubmit={handleUpdateSettings} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+                {currentUser.mustChangePassword && (
+                  <div className="bg-amber-50 text-amber-900 border border-amber-200/80 text-[11px] font-bold p-3 rounded-xl flex items-start gap-2">
+                    <ShieldAlert size={15} className="shrink-0 text-amber-600 mt-0.5" />
+                    <span>
+                      You signed in with a temporary password. Enter and save your new permanent password below.
+                    </span>
+                  </div>
+                )}
+
                 {settingsError && (
                   <div className="bg-red-50 text-red-600 border border-red-100 text-[10px] font-black p-3 rounded-xl flex items-center gap-2">
                     <ShieldAlert size={14} className="shrink-0" />
@@ -2387,20 +2521,80 @@ export const MyTab: React.FC<MyTabProps> = ({
                 </div>
 
                 {/* Password Input */}
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <label className="block text-[9px] font-black uppercase tracking-wider text-slate-400">
                     {localT[language].newPasswordLabel}
                   </label>
-                  <input
-                    type="password"
-                    value={settingsPassword}
-                    onChange={(e) => setSettingsPassword(e.target.value)}
-                    placeholder={localT[language].newPasswordPlaceholder}
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-amber-500 focus:ring-1 focus:ring-amber-500 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 focus:outline-none transition-all font-semibold"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showSettingsPassword ? 'text' : 'password'}
+                      value={settingsPassword}
+                      onChange={(e) => setSettingsPassword(e.target.value)}
+                      placeholder={
+                        currentUser.mustChangePassword
+                          ? 'Enter new permanent password (min 6 chars)'
+                          : localT[language].newPasswordPlaceholder
+                      }
+                      className="w-full bg-slate-50 border border-slate-200 focus:border-amber-500 focus:ring-1 focus:ring-amber-500 rounded-xl pl-3.5 pr-9 py-2.5 text-xs text-slate-800 focus:outline-none transition-all font-semibold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSettingsPassword((prev) => !prev)}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showSettingsPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                  {settingsPassword.trim().length > 0 && (
+                    <input
+                      type={showSettingsPassword ? 'text' : 'password'}
+                      value={settingsConfirmPassword}
+                      onChange={(e) => setSettingsConfirmPassword(e.target.value)}
+                      placeholder="Confirm new password"
+                      className="w-full bg-slate-50 border border-slate-200 focus:border-amber-500 focus:ring-1 focus:ring-amber-500 rounded-xl px-3.5 py-2.5 text-xs text-slate-800 focus:outline-none transition-all font-semibold"
+                    />
+                  )}
                   <p className="text-[9px] text-slate-400 font-medium">
                     {localT[language].newPasswordPlaceholder}
                   </p>
+                </div>
+
+                {/* Device Passkey Recovery Shortcut */}
+                <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-[9px] font-black uppercase tracking-wider text-slate-400">
+                      Device Passkey (Recovery)
+                    </label>
+                    <span
+                      className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                        currentUser.passkeyEnabled
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                          : 'bg-amber-50 text-amber-700 border border-amber-200/80'
+                      }`}
+                    >
+                      {currentUser.passkeyEnabled ? 'Active' : 'Not Activated'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={passkeyBusy}
+                    onClick={() => void handleTogglePasskey()}
+                    className="w-full p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 flex items-center justify-between transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 text-left">
+                      <Fingerprint size={15} className={currentUser.passkeyEnabled ? 'text-emerald-600 shrink-0' : 'text-amber-600 shrink-0'} />
+                      <span className="text-[11px] font-bold text-slate-700 truncate">
+                        {passkeyBusy
+                          ? 'Verifying...'
+                          : currentUser.passkeyEnabled
+                            ? 'Tap to turn off passkey'
+                            : 'Activate Fingerprint / Face ID / PIN / Pattern'}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-black text-amber-600 shrink-0 ml-2">
+                      {currentUser.passkeyEnabled ? 'Disable' : 'Activate'}
+                    </span>
+                  </button>
                 </div>
 
                 {/* Registered Withdrawal Account Shortcut */}
