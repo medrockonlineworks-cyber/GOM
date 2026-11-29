@@ -7,20 +7,29 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
 import { isSamePhone, useApp } from './AppContext';
+import { getUserRequiredOrderCount } from '../utils/materialModes';
+import { maskAccountNumber } from '../utils/translations';
 import {
   AppNotificationPayload,
   NotificationPermissionState,
+  cancelScheduledAppNotification,
   getNotificationPermissionStatus,
   hasAutoPromptedNotifications,
+  hasNotifiedEvent,
   isAndroidNativeNotificationsAvailable,
   isNotificationsUserEnabled,
   markAutoPromptedNotifications,
   openAppNotificationSettings,
   requestAppNotificationPermission,
+  scheduleAppNotification,
   sendAppNotification,
   sendUniqueAppNotification,
   setNotificationsUserEnabled,
 } from '../utils/notifications';
+
+const ORDER_COOLDOWN_NOTIF_ID = 5501;
+const ORDER_COOLDOWN_MS = 5 * 60 * 1000;
+const FRESH_BONUS_WINDOW_MS = 30 * 1000;
 
 interface NotificationContextValue {
   permissionState: NotificationPermissionState;
@@ -29,6 +38,7 @@ interface NotificationContextValue {
   isNativeAndroid: boolean;
   refreshPermission: () => Promise<void>;
   enableNotifications: () => Promise<boolean>;
+  requestPermissionBeforeRegister: () => Promise<boolean>;
   toggleNotifications: () => Promise<void>;
   openSettings: () => Promise<void>;
   sendTestNotification: () => Promise<boolean>;
@@ -99,7 +109,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
   }, [refreshPermission]);
 
-  // Prompt Android 13+ notification permission once cleanly after sign-in on APK
+  // Fallback prompt on APK sign-in if the user signed into an existing account without seeing the register prompt
   useEffect(() => {
     if (!isNativeAndroid || !currentUser || hasAutoPromptedNotifications()) {
       return;
@@ -150,6 +160,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return false;
     }
 
+    markAutoPromptedNotifications();
     const requested = await requestAppNotificationPermission();
     setPermissionState(requested.state);
     setIsGranted(requested.granted);
@@ -174,11 +185,39 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return enableNotificationsInternal(true);
   }, [enableNotificationsInternal]);
 
+  // Called before registration so users are asked to allow push notifications up front
+  // without redirecting them away to Android Settings if they tap Deny
+  const requestPermissionBeforeRegister = useCallback(async (): Promise<boolean> => {
+    const status = await getNotificationPermissionStatus();
+    if (status.granted) {
+      setPermissionState('granted');
+      setIsGranted(true);
+      return true;
+    }
+    if (status.state !== 'prompt') {
+      setPermissionState(status.state);
+      setIsGranted(false);
+      return false;
+    }
+
+    markAutoPromptedNotifications();
+    const requested = await requestAppNotificationPermission();
+    setPermissionState(requested.state);
+    setIsGranted(requested.granted);
+    if (requested.granted) {
+      setNotificationsUserEnabled(true);
+      setIsEnabled(true);
+      void sendActivationNotification();
+    }
+    return requested.granted;
+  }, [sendActivationNotification]);
+
   const toggleNotifications = useCallback(async () => {
     if (isEnabled && isGranted) {
       pendingActivationNoticeRef.current = false;
       setNotificationsUserEnabled(false);
       setIsEnabled(false);
+      void cancelScheduledAppNotification(ORDER_COOLDOWN_NOTIF_ID);
       return;
     }
     await enableNotificationsInternal(true);
@@ -207,31 +246,74 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return sendAppNotification(payload);
   }, []);
 
-  // --- Live Event Watchers (only notify on NEW changes after initial snapshot) ---
+  // --- Live Event Watchers ---
   const txSnapshotRef = useRef<Map<string, string> | null>(null);
   const announcementIdsRef = useRef<Set<string> | null>(null);
   const repliedTicketIdsRef = useRef<Set<string> | null>(null);
+  const withdrawalAccountRef = useRef<string | null>(null);
   const trackedUserIdRef = useRef<string | null>(null);
 
-  // Reset snapshots when active user changes
+  // Reset per-user snapshots when active user changes
   useEffect(() => {
     const uid = currentUser?.id ?? null;
     if (trackedUserIdRef.current !== uid) {
       trackedUserIdRef.current = uid;
       txSnapshotRef.current = null;
       repliedTicketIdsRef.current = null;
+      withdrawalAccountRef.current = null;
+      if (!uid) {
+        void cancelScheduledAppNotification(ORDER_COOLDOWN_NOTIF_ID);
+      }
     }
   }, [currentUser?.id]);
 
-  // 1. Watch user transactions (recharge / withdrawal approvals & rejections, new bonuses)
+  // 1. Watch user transactions: completed orders, withdrawals (ordered/approved/rejected), recharges, bonuses
   useEffect(() => {
     if (!currentUser) return;
     const userTxs = (transactions || []).filter((tx) => tx.userId === currentUser.id);
 
+    const notifyBonusTx = (tx: (typeof userTxs)[number]) => {
+      if (tx.type === 'welcome_bonus') {
+        void sendUniqueAppNotification(`bonus:${tx.id}`, {
+          title: 'Welcome Bonus Received',
+          body: `You received ${formatPrice(tx.amount)} welcome bonus in your GOM wallet.`,
+          tag: `bonus-${tx.id}`,
+        });
+      } else if (tx.type === 'referral_bonus') {
+        void sendUniqueAppNotification(`bonus:${tx.id}`, {
+          title: 'Referral Bonus Received',
+          body: `You received ${formatPrice(tx.amount)} referral bonus in your GOM wallet.`,
+          tag: `bonus-${tx.id}`,
+        });
+      } else if (tx.type === 'gift_reward') {
+        void sendUniqueAppNotification(`bonus:${tx.id}`, {
+          title: 'Bonus Received',
+          body: `You received ${formatPrice(tx.amount)} gift bonus in your GOM wallet.`,
+          tag: `bonus-${tx.id}`,
+        });
+      } else if (
+        tx.type === 'recharge' &&
+        tx.accountNumberOrRef === 'SYSTEM_MANUAL' &&
+        tx.status === 'approved'
+      ) {
+        void sendUniqueAppNotification(`bonus:${tx.id}`, {
+          title: 'Bonus Received',
+          body: `You received ${formatPrice(tx.amount)} bonus in your GOM wallet.`,
+          tag: `bonus-${tx.id}`,
+        });
+      }
+    };
+
     if (txSnapshotRef.current === null) {
       const initial = new Map<string, string>();
+      const now = Date.now();
       for (const tx of userTxs) {
         initial.set(tx.id, tx.status);
+        // Notify newly registered users immediately for freshly credited bonuses (e.g. welcome bonus)
+        const createdAtMs = tx.createdAt ? new Date(tx.createdAt).getTime() : 0;
+        if (createdAtMs > 0 && now - createdAtMs <= FRESH_BONUS_WINDOW_MS) {
+          notifyBonusTx(tx);
+        }
       }
       txSnapshotRef.current = initial;
       return;
@@ -273,20 +355,139 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       }
 
-      // Brand-new bonus credit
-      if (!prevStatus && (tx.type === 'welcome_bonus' || tx.type === 'referral_bonus' || tx.type === 'gift_reward')) {
-        void sendUniqueAppNotification(`bonus:${tx.id}`, {
-          title: 'Reward Credited',
-          body: `${formatPrice(tx.amount)} has been added to your GOM wallet balance.`,
-          tag: `bonus-${tx.id}`,
-        });
+      // Brand-new transaction events
+      if (!prevStatus) {
+        // Completed order reward
+        if (tx.type === 'reward') {
+          const orderMatch = tx.description?.match(/Order\s+#?(\d+)/i);
+          const completedCount = (currentUser.completedOrderIds || []).length;
+          const requiredOrders = getUserRequiredOrderCount(currentUser);
+          const orderNum = orderMatch ? Number(orderMatch[1]) : Math.max(1, completedCount);
+          const hasMoreOrders = completedCount < requiredOrders;
+
+          void sendUniqueAppNotification(`order:${tx.id}`, {
+            title: `Order #${orderNum} Completed`,
+            body: hasMoreOrders
+              ? `You earned ${formatPrice(tx.amount)}! Your next order will be ready in 5 minutes.`
+              : `Congratulations! You earned ${formatPrice(tx.amount)} and completed all ${requiredOrders} orders.`,
+            tag: `order-${tx.id}`,
+          });
+        }
+
+        // Withdrawal ordered successfully (0-72 hours payout notice)
+        if (
+          tx.type === 'withdraw' &&
+          tx.status === 'pending' &&
+          tx.accountNumberOrRef !== 'SYSTEM_MANUAL'
+        ) {
+          void sendUniqueAppNotification(`tx:${tx.id}:ordered`, {
+            title: 'Withdrawal Ordered Successfully',
+            body: `Your withdrawal of ${formatPrice(tx.amount)} has been ordered successfully. Your withdrawal will be paid within 0-72 hours.`,
+            tag: `tx-${tx.id}-ordered`,
+          });
+        }
+
+        // Bonus received (welcome, referral, gift code, or admin bonus credit)
+        notifyBonusTx(tx);
       }
     }
 
     txSnapshotRef.current = nextMap;
   }, [currentUser, transactions, formatPrice]);
 
-  // 2. Watch official announcements
+  // 2. Watch 5-minute order cooldown & notify right when 5 minutes arrive (foreground + Android background)
+  useEffect(() => {
+    if (!currentUser || !currentUser.lastOrderCompletedAt || !isEnabled || !isGranted) {
+      if (!currentUser?.lastOrderCompletedAt) {
+        void cancelScheduledAppNotification(ORDER_COOLDOWN_NOTIF_ID);
+      }
+      return;
+    }
+
+    const completedCount = (currentUser.completedOrderIds || []).length;
+    const requiredOrders = getUserRequiredOrderCount(currentUser);
+    if (completedCount >= requiredOrders) {
+      void cancelScheduledAppNotification(ORDER_COOLDOWN_NOTIF_ID);
+      return;
+    }
+
+    const completedAtMs = new Date(currentUser.lastOrderCompletedAt).getTime();
+    if (!Number.isFinite(completedAtMs)) {
+      return;
+    }
+
+    const remainingMs = completedAtMs + ORDER_COOLDOWN_MS - Date.now();
+    const eventKey = `cooldown:${currentUser.id}:${currentUser.lastOrderCompletedAt}`;
+
+    if (remainingMs <= 0 || hasNotifiedEvent(eventKey)) {
+      return;
+    }
+
+    const title = '5 Minutes Arrived — Next Order Ready';
+    const body = 'Your 5-minute wait is over. Open GOM now to complete your next order.';
+
+    // Schedule native Android AlarmManager notification so it fires even if app is minimized/closed
+    void scheduleAppNotification({
+      id: ORDER_COOLDOWN_NOTIF_ID,
+      delayMs: remainingMs,
+      title,
+      body,
+      tag: 'gom-order-cooldown',
+    });
+
+    // Foreground/web timer fires right on the exact second and cancels the backup alarm to avoid duplicates
+    const timer = window.setTimeout(() => {
+      void cancelScheduledAppNotification(ORDER_COOLDOWN_NOTIF_ID);
+      void sendUniqueAppNotification(eventKey, {
+        id: ORDER_COOLDOWN_NOTIF_ID,
+        title,
+        body,
+        tag: 'gom-order-cooldown',
+      });
+    }, remainingMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    currentUser?.id,
+    currentUser?.lastOrderCompletedAt,
+    currentUser?.completedOrderIds?.length,
+    isEnabled,
+    isGranted,
+  ]);
+
+  // 3. Watch withdrawal account registration / updates
+  useEffect(() => {
+    if (!currentUser) return;
+    const bank = (currentUser.withdrawalBank || '').trim();
+    const accNo = (currentUser.withdrawalAccNo || '').trim();
+    const accName = (currentUser.withdrawalAccName || '').trim();
+    const signature = bank && accNo ? `${bank}|${accNo}|${accName}` : '';
+
+    if (withdrawalAccountRef.current === null) {
+      withdrawalAccountRef.current = signature;
+      return;
+    }
+
+    if (signature && signature !== withdrawalAccountRef.current) {
+      withdrawalAccountRef.current = signature;
+      void sendAppNotification({
+        title: 'Withdrawal Account Registered',
+        body: `Your withdrawal account (${bank} • ${maskAccountNumber(accNo)}) has been registered successfully.`,
+        tag: `withdraw-account-${currentUser.id}`,
+      });
+    } else if (!signature && withdrawalAccountRef.current) {
+      withdrawalAccountRef.current = '';
+    }
+  }, [
+    currentUser?.id,
+    currentUser?.withdrawalBank,
+    currentUser?.withdrawalAccNo,
+    currentUser?.withdrawalAccName,
+  ]);
+
+  // 4. Watch official announcements
   useEffect(() => {
     const list = announcements || [];
     if (announcementIdsRef.current === null) {
@@ -309,7 +510,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     announcementIdsRef.current = nextIds;
   }, [announcements]);
 
-  // 3. Watch support ticket replies
+  // 5. Watch support ticket replies
   useEffect(() => {
     if (!currentUser) return;
     const userTickets = (supportMessages || []).filter((m) => m.userId === currentUser.id);
@@ -344,6 +545,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         isNativeAndroid,
         refreshPermission,
         enableNotifications,
+        requestPermissionBeforeRegister,
         toggleNotifications,
         openSettings,
         sendTestNotification,

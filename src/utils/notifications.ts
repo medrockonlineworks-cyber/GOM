@@ -32,6 +32,16 @@ interface AppNotificationsNativePlugin {
     body: string;
     tag?: string;
   }): Promise<{ shown: boolean; id?: number; reason?: string }>;
+  scheduleNotification(options: {
+    id?: number;
+    title: string;
+    body: string;
+    tag?: string;
+    delayMs: number;
+  }): Promise<{ scheduled: boolean; id?: number; reason?: string }>;
+  cancelScheduledNotification(options: {
+    id: number;
+  }): Promise<{ cancelled: boolean }>;
   cancelAllNotifications(): Promise<{ cleared: boolean }>;
 }
 
@@ -223,4 +233,42 @@ export async function sendUniqueAppNotification(
     markNotifiedEvent(eventKey);
   }
   return shown;
+}
+
+export async function scheduleAppNotification(
+  payload: AppNotificationPayload & { id: number; delayMs: number }
+): Promise<boolean> {
+  if (!payload.force && !isNotificationsUserEnabled()) {
+    return false;
+  }
+  if (!isAndroidNativeNotificationsAvailable() || payload.delayMs <= 0) {
+    return false;
+  }
+  const title = payload.title.trim() || 'GOM';
+  const body = payload.body.trim();
+  if (!body) return false;
+
+  try {
+    const res = await AppNotificationsNative.scheduleNotification({
+      id: payload.id,
+      title,
+      body,
+      tag: payload.tag,
+      delayMs: Math.round(payload.delayMs),
+    });
+    return Boolean(res?.scheduled);
+  } catch {
+    return false;
+  }
+}
+
+export async function cancelScheduledAppNotification(id: number): Promise<void> {
+  if (!isAndroidNativeNotificationsAvailable()) {
+    return;
+  }
+  try {
+    await AppNotificationsNative.cancelScheduledNotification({ id });
+  } catch {
+    // Ignore cancellation failures
+  }
 }

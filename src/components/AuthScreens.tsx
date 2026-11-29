@@ -5,10 +5,11 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { useNotifications } from '../context/NotificationContext';
 import { useTranslation } from '../utils/translations';
 import LanguageSelector from './LanguageSelector';
 import { motion } from 'motion/react';
-import { Phone, Lock, Eye, EyeOff, KeyRound, ShoppingBag, Landmark, ArrowLeft, Coins, Users, ShieldCheck, PlusCircle, CheckCircle2, ChevronDown, Sparkles, AlertCircle, User } from 'lucide-react';
+import { Phone, Lock, Eye, EyeOff, KeyRound, ShoppingBag, Landmark, ArrowLeft, Coins, Users, ShieldCheck, PlusCircle, CheckCircle2, ChevronDown, Sparkles, AlertCircle, User, Bell } from 'lucide-react';
 import { secureStorage } from '../utils/crypto';
 
 type AuthView = 'login' | 'register' | 'forgot';
@@ -76,7 +77,24 @@ export const AuthScreens: React.FC = () => {
     formatPrice 
   } = useApp();
   const { t } = useTranslation(language);
-  const [view, setView] = useState<AuthView>('login');
+  const {
+    permissionState: notifPermission,
+    isGranted: notifGranted,
+    isNativeAndroid: isNotifNativeAndroid,
+    enableNotifications,
+    requestPermissionBeforeRegister,
+  } = useNotifications();
+  const [view, setView] = useState<AuthView>(() => {
+    if (typeof window === 'undefined') return 'register';
+    const hasExistingAccountOnDevice = Boolean(
+      (savedAccounts && savedAccounts.length > 0) ||
+      localStorage.getItem('gom_device_registered_phone') ||
+      secureStorage.getItem('gom_remembered_phone') ||
+      localStorage.getItem('gom_has_logged_in') === 'true'
+    );
+    return hasExistingAccountOnDevice ? 'login' : 'register';
+  });
+  const askedOnRegisterViewRef = useRef(false);
   
   // Remember Me state
   const [rememberMe, setRememberMe] = useState(() => {
@@ -304,6 +322,21 @@ export const AuthScreens: React.FC = () => {
     setView(newView);
   };
 
+  // Prompt to allow push notifications when the user enters the Register screen on Android APK
+  useEffect(() => {
+    if (view !== 'register' || notifGranted || notifPermission !== 'prompt' || askedOnRegisterViewRef.current) {
+      return;
+    }
+    if (!isNotifNativeAndroid) {
+      return;
+    }
+    askedOnRegisterViewRef.current = true;
+    const timer = window.setTimeout(() => {
+      void requestPermissionBeforeRegister();
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [view, notifGranted, notifPermission, isNotifNativeAndroid, requestPermissionBeforeRegister]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -315,6 +348,11 @@ export const AuthScreens: React.FC = () => {
       if (!res.success) {
         setError(res.message);
       } else {
+        try {
+          localStorage.setItem('gom_has_logged_in', 'true');
+        } catch {
+          // Ignore storage errors
+        }
         if (rememberMe) {
           secureStorage.setItem('gom_remember_me', 'true');
           secureStorage.setItem('gom_remembered_phone', phoneNumber);
@@ -376,6 +414,11 @@ export const AuthScreens: React.FC = () => {
 
     setIsLoading(true);
     try {
+      // Ensure the user is asked to allow push notifications before completing registration
+      if (!notifGranted && notifPermission === 'prompt') {
+        await requestPermissionBeforeRegister();
+      }
+
       const fullPhone = getFullPhoneNumber(registerCountryCode, phoneNumber);
       const res = await register(fullPhone, password, undefined, registerUsername.trim() || undefined);
       if (res.success) {
@@ -691,6 +734,31 @@ export const AuthScreens: React.FC = () => {
                       <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full shrink-0" />
                       <span>{success}</span>
                     </motion.div>
+                  )}
+
+                  {!notifGranted && notifPermission !== 'unsupported' && (
+                    <div className="p-3 bg-amber-50/80 border border-amber-200/80 rounded-xl flex items-center justify-between gap-2.5 text-left">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                          <Bell size={15} />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-[11px] font-black text-slate-800 leading-tight">
+                            Allow Push Notifications
+                          </span>
+                          <span className="block text-[10px] font-semibold text-slate-500 leading-snug mt-0.5">
+                            Get alerts for completed orders, 5-min timers, bonuses &amp; withdrawals.
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void enableNotifications()}
+                        className="px-3 py-1.5 rounded-lg bg-[#1C2B2D] hover:bg-[#142022] active:scale-95 text-white text-[10px] font-black uppercase tracking-wider shrink-0 cursor-pointer transition-all"
+                      >
+                        Allow
+                      </button>
+                    </div>
                   )}
 
                   <div>

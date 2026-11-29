@@ -1,6 +1,7 @@
 package com.gom.globalonlinemarket;
 
 import android.Manifest;
+import android.app.AlarmManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -42,9 +43,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 )
 public class AppNotificationsPlugin extends Plugin {
 
-    private static final String DEFAULT_CHANNEL_ID = "gom_alerts";
-    private static final String DEFAULT_CHANNEL_NAME = "GOM Updates & Alerts";
-    private static final String DEFAULT_CHANNEL_DESC = "Account activity, announcements, and app update alerts.";
+    static final String DEFAULT_CHANNEL_ID = "gom_alerts";
+    static final String DEFAULT_CHANNEL_NAME = "GOM Updates & Alerts";
+    static final String DEFAULT_CHANNEL_DESC = "Account activity, announcements, and app update alerts.";
     private static final AtomicInteger NEXT_NOTIFICATION_ID = new AtomicInteger(1000);
 
     @Override
@@ -251,6 +252,119 @@ public class AppNotificationsPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Unable to display notification.");
         }
+    }
+
+    @PluginMethod
+    public void scheduleNotification(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+
+        if (!hasRuntimeNotificationPermission() || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            JSObject result = new JSObject();
+            result.put("scheduled", false);
+            result.put("reason", "permission_denied");
+            call.resolve(result);
+            return;
+        }
+
+        String title = call.getString("title", "GOM");
+        String body = call.getString("body", "");
+        String tag = call.getString("tag", null);
+        int notificationId = call.getInt("id", 5501);
+        long delayMs = call.getLong("delayMs", 0L);
+
+        if (title == null || title.trim().isEmpty()) {
+            title = "GOM";
+        }
+        if (body == null || body.trim().isEmpty() || delayMs <= 0L) {
+            JSObject result = new JSObject();
+            result.put("scheduled", false);
+            call.resolve(result);
+            return;
+        }
+
+        try {
+            ensureDefaultChannel();
+
+            Intent intent = new Intent(context, ScheduledNotificationReceiver.class);
+            intent.putExtra(ScheduledNotificationReceiver.EXTRA_ID, notificationId);
+            intent.putExtra(ScheduledNotificationReceiver.EXTRA_TITLE, title);
+            intent.putExtra(ScheduledNotificationReceiver.EXTRA_BODY, body);
+            if (tag != null && !tag.trim().isEmpty()) {
+                intent.putExtra(ScheduledNotificationReceiver.EXTRA_TAG, tag.trim());
+            }
+
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    notificationId,
+                    intent,
+                    pendingFlags
+            );
+
+            AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (alarmManager == null) {
+                JSObject result = new JSObject();
+                result.put("scheduled", false);
+                call.resolve(result);
+                return;
+            }
+
+            long triggerAtMillis = System.currentTimeMillis() + delayMs;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
+            }
+
+            JSObject result = new JSObject();
+            result.put("scheduled", true);
+            result.put("id", notificationId);
+            call.resolve(result);
+        } catch (Exception e) {
+            JSObject result = new JSObject();
+            result.put("scheduled", false);
+            call.resolve(result);
+        }
+    }
+
+    @PluginMethod
+    public void cancelScheduledNotification(PluginCall call) {
+        Context context = getContext();
+        int notificationId = call.getInt("id", 5501);
+        if (context != null) {
+            try {
+                Intent intent = new Intent(context, ScheduledNotificationReceiver.class);
+                int pendingFlags = PendingIntent.FLAG_NO_CREATE;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+                }
+                PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        notificationId,
+                        intent,
+                        pendingFlags
+                );
+                if (pendingIntent != null) {
+                    AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                    if (alarmManager != null) {
+                        alarmManager.cancel(pendingIntent);
+                    }
+                    pendingIntent.cancel();
+                }
+            } catch (Exception ignored) {
+                // Ignore cancel errors
+            }
+        }
+        JSObject result = new JSObject();
+        result.put("cancelled", true);
+        call.resolve(result);
     }
 
     @PluginMethod

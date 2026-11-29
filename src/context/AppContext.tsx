@@ -6308,31 +6308,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const trimmedPhone = phone.trim();
       const cleanUsername = username ? username.trim() : undefined;
       const hashed = await hashPassword(passwordPlain);
-      const res = await fetch('/api/admin/create-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phoneNumber: trimmedPhone,
-          username: cleanUsername,
-          passwordHash: hashed,
-          initialBalance,
-          referralCode,
-          role,
-          deviceId: `DEV-ACC-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`
-        })
-      });
 
+      let res: Response | null = null;
       let data: any = null;
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        try {
-          data = await res.json();
-        } catch {
-          data = null;
+      try {
+        res = await fetch('/api/admin/create-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phoneNumber: trimmedPhone,
+            username: cleanUsername,
+            passwordHash: hashed,
+            initialBalance,
+            referralCode,
+            role,
+            deviceId: `DEV-ACC-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`
+          })
+        });
+
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          try {
+            data = await res.json();
+          } catch {
+            data = null;
+          }
         }
+      } catch {
+        // Offline or native APK without remote API base URL — fall through to local storage creation below
+        res = null;
+        data = null;
       }
 
-      if (res.ok && data?.success) {
+      if (res && res.ok && data?.success) {
         if (data.users) {
           setUsers(data.users);
           try { localStorage.setItem('gom_users', JSON.stringify(data.users)); } catch (e) {}
@@ -6358,12 +6366,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
-      // If backend gave a standard error message
+      // If backend gave a standard validation/business error message
       if (data?.error) {
         return { success: false, message: data.error };
       }
 
-      // If the server responded with an HTML page or is reloading, perform resilient client-side fallback
+      // Check local directory first before creating locally in offline/native APK mode
+      const existingLocal = users.find(u => isSamePhone(u.phoneNumber, trimmedPhone));
+      if (existingLocal) {
+        syncSavedAccount(existingLocal, passwordPlain);
+        return {
+          success: true,
+          message: `Account for ${trimmedPhone} already exists and is active in the directory.`,
+          user: existingLocal
+        };
+      }
+
+      // Resilient local/offline APK account creation
       const userId = `GOM-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
       const phoneDigits = trimmedPhone.replace(/[^0-9]/g, '');
       const suffix = phoneDigits.slice(-5) || userId.slice(-5);
@@ -6382,7 +6401,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentOrderIndex: 0,
         completedOrderIds: [],
         inviteCode,
-        referredBy: referralCode || null,
+        referredBy: referralCode || undefined,
         referralCount: 0,
         referralEarnings: 0,
         cycleProductOverrides: [],
