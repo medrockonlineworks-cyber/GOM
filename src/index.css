@@ -23,6 +23,16 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+img,
+picture,
+svg,
+canvas {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+}
+
 @layer utilities {
   .safe-top-header {
     padding-top: var(--app-safe-top);
@@ -63,3 +73,25 @@ body {
     padding-right: max(1rem, var(--app-safe-right));
   }
 }
+
+@keyframes market-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.market-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: market-marquee var(--marquee-duration, 18s) linear infinite;
+}
+
+.market-marquee-container:hover .market-marquee-track,
+.market-marquee-container:active .market-marquee-track {
+  animation-play-state: paused;
+}
+

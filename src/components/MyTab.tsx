@@ -1122,11 +1122,7 @@ export const MyTab: React.FC<MyTabProps> = ({
   const accountBannerEntry =
     getRemoteImageEntry('account-banner') ||
     getRemoteImageEntry('profile-banner') ||
-    getRemoteImageEntry('welcome-banner') ||
-    getRemoteImageEntry('home-banner') ||
-    getRemoteImageEntry('header-banner') ||
-    getRemoteImageEntry('banner1') ||
-    getRemoteImageEntry('banner');
+    getRemoteImageEntry('my-banner');
   const activeAccountBannerUrl =
     accountBannerEntry?.url && accountBannerEntry.url !== failedAccountBannerUrl
       ? accountBannerEntry.url

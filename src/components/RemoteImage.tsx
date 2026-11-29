@@ -40,6 +40,8 @@ export const RemoteImage: React.FC<RemoteImageProps> = ({
       {...rest}
       src={effectiveSrc}
       alt={alt}
+      draggable={false}
+      onContextMenu={(e) => e.preventDefault()}
       referrerPolicy="no-referrer"
       onError={(e) => {
         if (failedSrc !== src) {
@@ -95,6 +97,8 @@ export const RemoteIcon: React.FC<RemoteIconProps> = ({
     <img
       src={resolvedUrl}
       alt={alt}
+      draggable={false}
+      onContextMenu={(e) => e.preventDefault()}
       className={className}
       referrerPolicy="no-referrer"
       onError={() => setFailedUrl(resolvedUrl)}
@@ -268,6 +272,8 @@ export const BankLogoBadge: React.FC<BankLogoBadgeProps> = ({
         <img
           src={effectiveSrc}
           alt={bankName}
+          draggable={false}
+          onContextMenu={(e) => e.preventDefault()}
           className="w-full h-full object-contain"
           referrerPolicy="no-referrer"
           onError={() => {

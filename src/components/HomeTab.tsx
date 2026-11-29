@@ -718,32 +718,51 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           });
 
         const allMarkets = [...defaultMarkets, ...extraRemoteMarkets];
+        const marqueeDurationSec = Math.max(14, allMarkets.length * 3);
+
+        const resolvedMarkets = allMarkets.map((market) => {
+          const remoteEntry = getRemoteImageEntry(market.remoteName);
+          const adminCustomLogo =
+            marketplaceLogos?.[market.key] &&
+            !marketplaceLogos[market.key].includes('vectorlogo.zone')
+              ? marketplaceLogos[market.key]
+              : '';
+          return {
+            ...market,
+            resolvedSrc: remoteEntry?.url || adminCustomLogo || market.fallbackPath,
+          };
+        });
 
         return (
-          <div className="bg-white border border-slate-200/70 rounded-2xl p-3 shadow-xs">
-            <div className="grid grid-cols-3 gap-2.5">
-              {allMarkets.map((market) => {
-                const remoteEntry = getRemoteImageEntry(market.remoteName);
-                const adminCustomLogo =
-                  marketplaceLogos?.[market.key] &&
-                  !marketplaceLogos[market.key].includes('vectorlogo.zone')
-                    ? marketplaceLogos[market.key]
-                    : '';
-                const resolvedSrc = remoteEntry?.url || adminCustomLogo || market.fallbackPath;
+          <div className="bg-white border border-slate-200/70 rounded-2xl py-3 shadow-xs relative overflow-hidden market-marquee-container">
+            {/* Soft edge fade masks */}
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-7 bg-gradient-to-r from-white via-white/80 to-transparent z-10" />
+            <div className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-white via-white/80 to-transparent z-10" />
 
-                return (
-                  <div
-                    key={market.key}
-                    className="h-14 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-center p-2.5 overflow-hidden group"
-                  >
-                    <MarketplaceLogoCell
-                      src={resolvedSrc}
-                      alt={market.label}
-                      brandKey={market.key}
-                    />
-                  </div>
-                );
-              })}
+            <div
+              className="market-marquee-track"
+              style={{ ['--marquee-duration' as string]: `${marqueeDurationSec}s` }}
+            >
+              {[0, 1].map((dupIndex) => (
+                <div
+                  key={dupIndex}
+                  aria-hidden={dupIndex === 1}
+                  className="flex items-center gap-2.5 pr-2.5 shrink-0"
+                >
+                  {resolvedMarkets.map((market) => (
+                    <div
+                      key={`${dupIndex}-${market.key}`}
+                      className="w-28 h-14 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-center p-2.5 overflow-hidden shrink-0 group"
+                    >
+                      <MarketplaceLogoCell
+                        src={market.resolvedSrc}
+                        alt={market.label}
+                        brandKey={market.key}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ))}
             </div>
           </div>
         );

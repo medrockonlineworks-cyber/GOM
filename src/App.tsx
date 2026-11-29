@@ -3104,12 +3104,80 @@ const OfflineBanner: React.FC = () => {
   );
 };
 
+const ImageDownloadGuard: React.FC = () => {
+  React.useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      const tag = target.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || (target as HTMLElement).isContentEditable) {
+        return true;
+      }
+      return Boolean(target.closest('input, textarea, [contenteditable="true"]'));
+    };
+
+    const isImageRelatedTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      if (target.closest('img, picture, svg, canvas')) return true;
+      const bg = window.getComputedStyle(target).backgroundImage;
+      return Boolean(bg && bg !== 'none' && bg.includes('url('));
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      if (isEditableTarget(e.target)) return;
+      if (isImageRelatedTarget(e.target)) {
+        e.preventDefault();
+      }
+    };
+
+    const handleDragStart = (e: DragEvent) => {
+      if (isImageRelatedTarget(e.target)) {
+        e.preventDefault();
+      }
+    };
+
+    const handleClick = (e: MouseEvent) => {
+      if (!(e.target instanceof Element)) return;
+      const anchor = e.target.closest('a[download]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = (anchor.getAttribute('href') || '').toLowerCase();
+      if (
+        href.startsWith('data:image/') ||
+        href.startsWith('blob:') ||
+        /\.(png|jpe?g|webp|gif|svg|avif|bmp|ico)(\?|$|#)/i.test(href)
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener('contextmenu', handleContextMenu, { capture: true });
+    document.addEventListener('dragstart', handleDragStart, { capture: true });
+    document.addEventListener('click', handleClick, { capture: true });
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+
+    return () => {
+      document.removeEventListener('contextmenu', handleContextMenu, { capture: true });
+      document.removeEventListener('dragstart', handleDragStart, { capture: true });
+      document.removeEventListener('click', handleClick, { capture: true });
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+    };
+  }, []);
+
+  return null;
+};
+
 export default function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
         <UpdateProvider>
           <RemoteImagesProvider>
+            <ImageDownloadGuard />
             <MobileFrame>
               <OfflineBanner />
               <AppContent />
