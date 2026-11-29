@@ -962,7 +962,6 @@ function AppContent() {
   const [dragActive, setDragActive] = useState(false);
   const [showChannelDropdown, setShowChannelDropdown] = useState(false);
   const [lastSubmittedRecharge, setLastSubmittedRecharge] = useState<{ amount: number; bank: string; ref: string } | null>(null);
-  const [rechargeAccountCopied, setRechargeAccountCopied] = useState(false);
 
   const [inlineVerifyCode, setInlineVerifyCode] = useState('');
   const [inlineVerifyError, setInlineVerifyError] = useState('');
@@ -974,7 +973,6 @@ function AppContent() {
     if (rechargeModalOpen) {
       setRechargeSuccess(false);
       setLastSubmittedRecharge(null);
-      setRechargeAccountCopied(false);
       setRechargeError('');
       setRechargeScreenshot(null);
       setDragActive(false);
@@ -1902,40 +1900,23 @@ function AppContent() {
                           </div>
 
                           {/* Row 2: Bank Account Number */}
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex flex-col gap-2">
                             <span className="text-slate-300 font-bold text-xs">
                               Bank account number:-
                             </span>
-                            <div className="flex items-center justify-between sm:justify-end gap-2.5">
-                              <span className="text-base sm:text-lg font-mono font-black tracking-widest text-white select-all bg-white/5 px-2.5 py-1 rounded-lg border border-white/10">
-                                {selectedAccount.accNo || '1000419524747'}
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white/5 px-3 py-2.5 rounded-lg border border-amber-400/25">
+                              <span className="text-xs sm:text-sm font-bold text-amber-200 leading-snug">
+                                Please contact customer service to get the account number
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(selectedAccount.accNo || '1000419524747');
-                                  setRechargeAccountCopied(true);
-                                  setTimeout(() => setRechargeAccountCopied(false), 2500);
-                                }}
-                                className={`px-3 py-1.5 rounded-lg font-black transition-all text-xs flex items-center gap-1.5 shrink-0 cursor-pointer shadow-md ${
-                                  rechargeAccountCopied
-                                    ? 'bg-emerald-500 text-white ring-2 ring-emerald-300'
-                                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950 active:scale-95'
-                                }`}
-                                title="Copy bank account number"
+                              <a
+                                href="https://t.me/gom_support_et"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3 py-1.5 rounded-lg font-black transition-all text-[11px] flex items-center justify-center gap-1.5 shrink-0 cursor-pointer shadow-md bg-amber-400 hover:bg-amber-300 text-slate-950 active:scale-95 no-underline"
                               >
-                                {rechargeAccountCopied ? (
-                                  <>
-                                    <Check size={13} className="text-white shrink-0" />
-                                    <span>Copied!</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy size={13} className="shrink-0" />
-                                    <span>Copy</span>
-                                  </>
-                                )}
-                              </button>
+                                <Headphones size={13} className="shrink-0" />
+                                <span>Customer Service</span>
+                              </a>
                             </div>
                           </div>
                         </div>
@@ -2049,40 +2030,32 @@ function AppContent() {
                             </p>
                           </div>
                         ) : (
-                          <div className="flex justify-between items-center gap-4">
-                            <div className="space-y-1 flex-1">
-                              <div className="flex items-center gap-2">
-                                <BankLogoBadge
-                                  bankName={selectedMethod.bank}
-                                  fallbackFlag={selectedMethod.flag}
-                                  size="sm"
-                                  variant="light"
-                                />
-                                <span className="block text-[11px] font-black tracking-tight text-amber-400 uppercase">
-                                  {selectedMethod.bank} (Local Agent)
-                                </span>
-                              </div>
-                              <div className="space-y-0.5">
-                                <span className="block text-[8px] uppercase text-slate-400 font-bold">Transfer Account / Details</span>
-                                <span className="block text-sm font-mono font-bold text-white select-all">
-                                  {selectedMethod.accNo}
-                                </span>
-                              </div>
-                              <span className="block text-[9px] text-slate-300 font-medium mt-1">
-                                Beneficiary: {selectedMethod.accName}
+                          <div className="space-y-2.5">
+                            <div className="flex items-center gap-2">
+                              <BankLogoBadge
+                                bankName={selectedMethod.bank}
+                                fallbackFlag={selectedMethod.flag}
+                                size="sm"
+                                variant="light"
+                              />
+                              <span className="block text-[11px] font-black tracking-tight text-amber-400 uppercase">
+                                {selectedMethod.bank} (Local Agent)
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(selectedMethod.accNo);
-                                alert(`${selectedMethod.bank} transfer details copied: ${selectedMethod.accNo}`);
-                              }}
-                              className="bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/20 px-3 py-2 rounded-xl font-bold cursor-pointer transition-all text-[10px] flex items-center gap-1 shrink-0"
-                            >
-                              <Copy size={11} />
-                              <span>Copy</span>
-                            </button>
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white/5 px-3 py-2 rounded-lg border border-amber-400/25">
+                              <span className="block text-xs font-bold text-amber-200 leading-snug">
+                                Please contact customer service to get the account number
+                              </span>
+                              <a
+                                href="https://t.me/gom_support_et"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="bg-amber-400 hover:bg-amber-300 text-slate-950 px-3 py-1.5 rounded-lg font-black cursor-pointer transition-all text-[10px] flex items-center justify-center gap-1 shrink-0 active:scale-95 no-underline"
+                              >
+                                <Headphones size={11} />
+                                <span>Customer Service</span>
+                              </a>
+                            </div>
                           </div>
                         )}
                       </motion.div>

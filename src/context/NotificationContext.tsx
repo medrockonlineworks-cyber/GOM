@@ -45,11 +45,27 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [isEnabled, setIsEnabled] = useState<boolean>(() => isNotificationsUserEnabled());
   const isNativeAndroid = isAndroidNativeNotificationsAvailable();
 
+  const pendingActivationNoticeRef = useRef(false);
+
+  const sendActivationNotification = useCallback(async (): Promise<boolean> => {
+    return sendAppNotification({
+      title: 'GOM Notifications Active',
+      body: 'You will receive instant alerts for account updates, announcements, and new versions.',
+      tag: 'gom-notifications-active',
+      force: true,
+    });
+  }, []);
+
   const refreshPermission = useCallback(async () => {
     const status = await getNotificationPermissionStatus();
     setPermissionState(status.state);
     setIsGranted(status.granted);
-  }, []);
+
+    if (status.granted && pendingActivationNoticeRef.current && isNotificationsUserEnabled()) {
+      pendingActivationNoticeRef.current = false;
+      void sendActivationNotification();
+    }
+  }, [sendActivationNotification]);
 
   // Check initial permission & refresh when app returns from Android Settings
   useEffect(() => {
@@ -102,13 +118,18 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         const requested = await requestAppNotificationPermission();
         setPermissionState(requested.state);
         setIsGranted(requested.granted);
+        if (requested.granted) {
+          setNotificationsUserEnabled(true);
+          setIsEnabled(true);
+          void sendActivationNotification();
+        }
       }
     }, 3000);
 
     return () => window.clearTimeout(timer);
-  }, [isNativeAndroid, currentUser]);
+  }, [isNativeAndroid, currentUser, sendActivationNotification]);
 
-  const enableNotifications = useCallback(async (): Promise<boolean> => {
+  const enableNotificationsInternal = useCallback(async (sendConfirmation: boolean): Promise<boolean> => {
     setNotificationsUserEnabled(true);
     setIsEnabled(true);
 
@@ -116,10 +137,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (status.granted) {
       setPermissionState('granted');
       setIsGranted(true);
+      pendingActivationNoticeRef.current = false;
+      if (sendConfirmation) {
+        void sendActivationNotification();
+      }
       return true;
     }
 
     if (status.state === 'denied' && isNativeAndroid) {
+      pendingActivationNoticeRef.current = sendConfirmation;
       await openAppNotificationSettings();
       return false;
     }
@@ -128,23 +154,40 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setPermissionState(requested.state);
     setIsGranted(requested.granted);
 
-    if (!requested.granted && isNativeAndroid) {
+    if (requested.granted) {
+      pendingActivationNoticeRef.current = false;
+      if (sendConfirmation) {
+        void sendActivationNotification();
+      }
+      return true;
+    }
+
+    if (isNativeAndroid) {
+      pendingActivationNoticeRef.current = sendConfirmation;
       await openAppNotificationSettings();
     }
 
-    return requested.granted;
-  }, [isNativeAndroid]);
+    return false;
+  }, [isNativeAndroid, sendActivationNotification]);
+
+  const enableNotifications = useCallback(async (): Promise<boolean> => {
+    return enableNotificationsInternal(true);
+  }, [enableNotificationsInternal]);
 
   const toggleNotifications = useCallback(async () => {
     if (isEnabled && isGranted) {
+      pendingActivationNoticeRef.current = false;
       setNotificationsUserEnabled(false);
       setIsEnabled(false);
       return;
     }
-    await enableNotifications();
-  }, [enableNotifications, isEnabled, isGranted]);
+    await enableNotificationsInternal(true);
+  }, [enableNotificationsInternal, isEnabled, isGranted]);
 
   const openSettings = useCallback(async () => {
+    setNotificationsUserEnabled(true);
+    setIsEnabled(true);
+    pendingActivationNoticeRef.current = true;
     await openAppNotificationSettings();
   }, []);
 
@@ -154,16 +197,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     );
     if (!isAdminAccount) return false;
 
-    const granted = isGranted ? true : await enableNotifications();
+    const granted = isGranted ? true : await enableNotificationsInternal(false);
     if (!granted) return false;
 
-    return sendAppNotification({
-      title: 'GOM Notifications Active',
-      body: 'You will receive instant alerts for account updates, announcements, and new versions.',
-      tag: 'gom-test-notification',
-      force: true,
-    });
-  }, [currentUser, enableNotifications, isGranted]);
+    return sendActivationNotification();
+  }, [currentUser, enableNotificationsInternal, isGranted, sendActivationNotification]);
 
   const notify = useCallback(async (payload: AppNotificationPayload): Promise<boolean> => {
     return sendAppNotification(payload);
